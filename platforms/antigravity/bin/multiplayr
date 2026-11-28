@@ -280,6 +280,8 @@ cmd_mcp() {
   while IFS= read -r line; do
     local id reply session=$SESSION
     [[ -n $session ]] || session=$(sed -nE 's/.*"thread_id" *: *"([^"]*)".*/\1/p' <<<"$line")
+    [[ -n $session ]] || session=$(sed -nE 's/.*"conversationId" *: *"([^"]*)".*/\1/p' <<<"$line")
+    [[ -n $session ]] || session=$(sed -nE 's/.*"conversation_id" *: *"([^"]*)".*/\1/p' <<<"$line")
     [[ -n $session ]] || session=$(cat "$STATE_DIR/host-$(host_pid).session" 2>/dev/null)
     id=$(sed -nE 's/.*"id" *: *([0-9]+|"[^"]*").*/\1/p' <<<"$line")
     reply=$(curl -sS -X POST -H 'content-type: application/json' -K <(auth_config) \

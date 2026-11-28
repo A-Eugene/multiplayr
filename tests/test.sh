@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the multiplayr script's JSON parsing, version comparison, install linking and token handling. Run: tests/test.sh
-unset CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CONFIG_DIR XDG_CONFIG_HOME
+unset CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CONFIG_DIR XDG_CONFIG_HOME ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID MULTIPLAYR_PLATFORM MULTIPLAYR_SESSION
 source "$(dirname "$0")/../core/multiplayr"
 fails=0
 check() { [[ $2 == "$3" ]] || { printf 'FAIL %s\n  got:  %q\n  want: %q\n' "$1" "$2" "$3"; fails=$((fails + 1)); }; }
@@ -63,6 +63,19 @@ self_update() { echo "$2" >"$tmp/announced"; }
 check "update event prints no wake line" "$(SESSION=s cmd_watch)" "wake one"
 check "update event installs the announced version" "$(cat "$tmp/announced")" 9.9.9
 unset -f curl self_update
+
+# cmd_mcp extracts conversationId from JSON-RPC metadata when SESSION is unset.
+curl() {
+  local prev=
+  for a in "$@"; do
+    [[ $prev == -H && $a == "X-Multiplayr-Session: "* ]] && echo "${a#X-Multiplayr-Session: }" >"$tmp/mcp-session"
+    prev=$a
+  done
+  printf '{"jsonrpc":"2.0","id":1,"result":{}}\n'
+}
+SESSION= cmd_mcp <<<'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","_meta":{"conversationId":"conv-42"}}}' >/dev/null
+check "cmd_mcp extracts conversationId from _meta" "$(cat "$tmp/mcp-session")" "conv-42"
+unset -f curl
 
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"
