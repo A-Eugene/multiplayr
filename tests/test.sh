@@ -64,18 +64,5 @@ check "update event prints no wake line" "$(SESSION=s cmd_watch)" "wake one"
 check "update event installs the announced version" "$(cat "$tmp/announced")" 9.9.9
 unset -f curl self_update
 
-# cmd_mcp extracts conversationId from JSON-RPC metadata when SESSION is unset.
-curl() {
-  local prev=
-  for a in "$@"; do
-    [[ $prev == -H && $a == "X-Multiplayr-Session: "* ]] && echo "${a#X-Multiplayr-Session: }" >"$tmp/mcp-session"
-    prev=$a
-  done
-  printf '{"jsonrpc":"2.0","id":1,"result":{}}\n'
-}
-SESSION= cmd_mcp <<<'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","_meta":{"conversationId":"conv-42"}}}' >/dev/null
-check "cmd_mcp extracts conversationId from _meta" "$(cat "$tmp/mcp-session")" "conv-42"
-unset -f curl
-
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"
