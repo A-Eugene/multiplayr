@@ -508,3 +508,5 @@ case ${1:-} in
   version) cmd_version ;;
   *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file> [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
 esac
+
+# lol
