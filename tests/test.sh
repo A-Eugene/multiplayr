@@ -18,6 +18,7 @@ check "unescape" "$(json_unescape 'a\"b\\c\nd\txé\/')" $'a"b\\c\nd\txé/'
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+real_api=$(declare -f api)
 api() { printf '%s' "$*" >"$tmp/sent"; printf "%s\n" "$fake_reply"; }
 fake_reply='{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"You are x.\nSay \"hi\""},{"type":"text","text":"Update note"}]}}'
 check "every content item is printed" "$(call_tool status)" $'You are x.\nSay "hi"\n\nUpdate note'
@@ -25,11 +26,17 @@ call_tool status >/dev/null
 check "no arguments sends an empty object" "$(grep -o '"arguments":[^}]*}}}' "$tmp/sent")" '"arguments":{}}}'
 call_tool post '{"a":1}' >/dev/null
 check "arguments are sent as given" "$(grep -o '"arguments":{"a":1}}}' "$tmp/sent")" '"arguments":{"a":1}}}'
-unset -f api
+eval "$real_api"
 
 TOKEN_FILE=$tmp/token
 printf 'tok123' >"$TOKEN_FILE"
 check "token goes in a curl config" "$(auth_config)" 'header = "Authorization: Bearer tok123"'
+# Windows curl cannot open the /dev/fd path that <(...) passes, so every call must send the config on stdin.
+curl() { [[ " $* " == *" -K - "* ]] && cat >"$tmp/config"; printf '{}\n200'; }
+api GET /x >/dev/null
+check "api sends the token on stdin" "$(cat "$tmp/config" 2>/dev/null)" 'header = "Authorization: Bearer tok123"'
+unset -f curl
+check "no curl call reads a /dev/fd path" "$(grep -c -- '-K <(' "$(dirname "$0")/../core/multiplayr")" 0
 
 HOME=$tmp
 for v in 0.4.9 0.4.24; do

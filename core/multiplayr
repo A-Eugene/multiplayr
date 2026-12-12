@@ -49,7 +49,7 @@ json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s
 json_field() { sed -nE "s/.*\"$1\" *: *\"((\\\\.|[^\"\\\\])*)\".*/\1/p"; }
 # Decodes the escapes in a JSON string's content.
 json_unescape() { local s=${1//\\\"/\"}; printf '%b' "${s//\\\//\/}"; }
-# A curl config line with this device's token, passed with -K so the token stays out of the process list.
+# A curl config line with this device's token, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
 auth_config() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)"; }
 json_bool() { sed -nE "s/.*\"$1\" *: *(true|false).*/\1/p"; }
 
@@ -58,7 +58,7 @@ api() {
   local method=$1 path=$2; shift 2
   local out status
   token >/dev/null || exit 1
-  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K <(auth_config) -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$@" "$SERVER$path") || die "server unreachable"
+  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$@" "$SERVER$path") || die "server unreachable"
   status=${out##*$'\n'}
   out=${out%$'\n'*}
   [[ $status == 2* ]] || die "$out"
@@ -69,7 +69,7 @@ need_session() { [[ -n $SESSION ]] || die "no session id (set MULTIPLAYR_SESSION
 
 # Revokes this machine's token on the server, when it has one.
 revoke_token() {
-  [[ -f $TOKEN_FILE ]] && curl -sS -m 10 -o /dev/null -X POST -K <(auth_config) "$SERVER/api/device/logout" 2>/dev/null
+  [[ -f $TOKEN_FILE ]] && curl -sS -m 10 -o /dev/null -X POST -K - <<<"$(auth_config)" "$SERVER/api/device/logout" 2>/dev/null
   rm -f "$TOKEN_FILE"
 }
 
@@ -159,7 +159,7 @@ cmd_upload() {
 cmd_download() {
   local id=${1:?usage: multiplayr download <file id> <path>} dest=${2:?usage: multiplayr download <file id> <path>}
   token >/dev/null || exit 1
-  curl -sSf -K <(auth_config) -o "$dest" "$SERVER/api/files/$id" || die "download failed"
+  curl -sSf -K - <<<"$(auth_config)" -o "$dest" "$SERVER/api/files/$id" || die "download failed"
   echo "saved $dest"
 }
 
@@ -184,7 +184,7 @@ cmd_watch() {
         '') event= ;;
         status:*) status=${line#status:} ;;
       esac
-    done < <(curl -sN -w '\nstatus:%{http_code}\n' -K <(auth_config) -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/watch")
+    done < <(curl -sN -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/watch")
     [[ $status == 204 || $status == 4* ]] && exit 0
     sleep "$RECONNECT_S"
   done
@@ -272,7 +272,7 @@ cmd_state() {
   case $(json_field notification_type <<<"$input") in
     permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
   esac
-  curl -sS -m 3 -o /dev/null -X POST -H 'content-type: application/json' -K <(auth_config) -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" --data "$body" "$SERVER/api/agent/state" 2>/dev/null || true
+  curl -sS -m 3 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" --data "$body" "$SERVER/api/agent/state" 2>/dev/null || true
 }
 
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
@@ -282,7 +282,7 @@ cmd_mcp() {
     [[ -n $session ]] || session=$(sed -nE 's/.*"thread_id" *: *"([^"]*)".*/\1/p' <<<"$line")
     [[ -n $session ]] || session=$(cat "$STATE_DIR/host-$(host_pid).session" 2>/dev/null)
     id=$(sed -nE 's/.*"id" *: *([0-9]+|"[^"]*").*/\1/p' <<<"$line")
-    reply=$(curl -sS -X POST -H 'content-type: application/json' -K <(auth_config) \
+    reply=$(curl -sS -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" \
       -H "X-Multiplayr-Session: $session" -H "X-Multiplayr-Version: $(client_version)" --data-binary "$line" "$SERVER/api/mcp" 2>/dev/null)
     if [[ $reply == \{* ]]; then
       printf '%s\n' "$reply"
