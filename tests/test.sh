@@ -61,6 +61,18 @@ link_newest /nowhere
 check "without Claude Code the link goes to another install" "$(readlink "$HOME/.local/bin/multiplayr")" "$g/bin/multiplayr"
 check "Antigravity reports its own folder, not the link" "$(PLATFORM=ANTIGRAVITY VERSION=0.4.9 client_version)" 0.4.9
 
+# Git Bash on Windows without Developer Mode copies the file when asked for a symlink.
+w="$tmp/.claude/plugins/cache/multiplayr/multiplayr/0.4.30 it's/bin"
+mkdir -p "$w" "${w%/bin}/.claude-plugin" && printf '{\n  "version": "0.4.30"\n}\n' >"${w%/bin}/.claude-plugin/plugin.json"
+printf '#!/usr/bin/env bash\necho "ran $0 $*"\n' >"$w/multiplayr" && chmod +x "$w/multiplayr"
+ln() { [[ $1 == -s ]] && shift; cp "$@"; }
+link_newest /nowhere
+unset -f ln
+check "without symlinks the link is a wrapper, not a copy" "$(is test -L "$HOME/.local/bin/multiplayr")$(grep -c 'echo "ran' "$HOME/.local/bin/multiplayr")" no0
+check "the wrapper runs the install with its arguments" "$("$HOME/.local/bin/multiplayr" a "b c")" "ran $w/multiplayr a b c"
+check "client version follows the wrapper" "$(PLATFORM=CLAUDE_CODE client_version)" 0.4.30
+rm -rf "$tmp/.claude"
+
 check "--platform names the platform" "$(bash -c 'source "$1" --platform=ANTIGRAVITY; echo "$PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" ANTIGRAVITY
 check "--platform reaches child processes" "$(bash -c 'source "$1" --platform=CODEX; bash -c "echo \$MULTIPLAYR_PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" CODEX
 

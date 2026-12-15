@@ -37,7 +37,7 @@ newer() { [[ $1 != "${2:-0}" && $(printf '%s\n%s\n' "${2:-0}" "$1" | sort -V | t
 client_version() {
   local target
   [[ $PLATFORM == CLAUDE_CODE ]] || { printf '%s' "$VERSION"; return; }
-  target=$(readlink -f "$HOME/.local/bin/multiplayr" 2>/dev/null)
+  target=$(linked_script)
   target=$(plugin_version "${target%/bin/multiplayr}")
   printf '%s' "${target:-$VERSION}"
 }
@@ -370,12 +370,24 @@ newest_install() {
 }
 
 # Points multiplayr on PATH at the newest installed version, or at the given root when none is installed. The hooks run that link.
+# Where symlinks are unavailable, as on Windows without Developer Mode, Git Bash's ln -s copies the file instead. A copy cannot find its plugin folder or version, so the link becomes a wrapper that runs the install.
 link_newest() {
   local target link="$HOME/.local/bin/multiplayr"
   target=$(newest_install)
   [[ -n $target ]] || target=$1
   [[ -x $target/bin/multiplayr ]] || return 0
-  mkdir -p "$HOME/.local/bin" && ln -s "$target/bin/multiplayr" "$link.$$" && mv -f "$link.$$" "$link"
+  mkdir -p "$HOME/.local/bin" || return 0
+  ln -s "$target/bin/multiplayr" "$link.$$" 2>/dev/null
+  [[ -L $link.$$ ]] || { printf '#!/usr/bin/env bash\ntarget=%q\nexec "$target" "$@"\n' "$target/bin/multiplayr" >"$link.$$" && chmod +x "$link.$$"; } || return 0
+  mv -f "$link.$$" "$link"
+}
+
+# The script the multiplayr link runs: a symlink's target, or the target line of the wrapper link_newest writes.
+linked_script() {
+  local link="$HOME/.local/bin/multiplayr" line
+  [[ -L $link ]] && { readlink -f "$link"; return; }
+  line=$(sed -n 2p "$link" 2>/dev/null)
+  [[ $line == target=* ]] && (eval "$line" && printf '%s' "$target")
 }
 
 # Downloads the latest published Antigravity plugin folder and installs it with agy.
