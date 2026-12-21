@@ -73,6 +73,41 @@ check "the wrapper runs the install with its arguments" "$("$HOME/.local/bin/mul
 check "client version follows the wrapper" "$(PLATFORM=CLAUDE_CODE client_version)" 0.4.30
 rm -rf "$tmp/.claude"
 
+# A compact gives the conversation a new id while the shell keeps the one it started with.
+STATE_DIR=$tmp/state TOKEN_FILE=$tmp/token; mkdir -p "$STATE_DIR"; echo tok >"$TOKEN_FILE"
+api() { echo "$SESSION<$*" >>"$tmp/rebinds"; echo moved; }
+check "an id with no newer one stays" "$(followed s1)" s1
+touch "$STATE_DIR/joined-s1"
+START_SESSION=s1 SESSION=s2 follow_new_id startup
+check "a fresh start records no new id" "$(followed s1)" s1
+START_SESSION=s1 SESSION=s2 follow_new_id compact
+check "a compact records the new id under the starting one" "$(followed s1)" s2
+check "a compact moves the agent from the old id" "$(cat "$tmp/rebinds")" "s2<POST /api/agent/rebind -H content-type: application/json -d {\"from\":\"s1\"}"
+check "the joined mark follows the agent" "$(is test -f "$STATE_DIR/joined-s2")$(is test -f "$STATE_DIR/joined-s1")" yesno
+START_SESSION=s1 SESSION=s3 follow_new_id compact
+check "a second compact moves it from the previous new id" "$(tail -1 "$tmp/rebinds" | cut -d'<' -f1)$(grep -o 'from[^}]*' <<<"$(tail -1 "$tmp/rebinds")")" 's3from":"s2"'
+START_SESSION=s1 SESSION=s9 follow_new_id resume
+check "a resume points the shell at the resumed id without moving the agent" "$(followed s1) $(wc -l <"$tmp/rebinds")" "s9 2"
+sleep 30 & live=$!
+echo $live >"$STATE_DIR/listen-s9.pid"
+check "an older id's listener stands down while the newest id's listener runs" "$(START_SESSION=s1 SESSION=s2 is newest_listener_running)" yes
+check "the newest id's listener delivers" "$(START_SESSION=s1 SESSION=s9 is newest_listener_running)" no
+kill $live; wait $live 2>/dev/null
+check "an older id's listener delivers when the newest id has none running" "$(START_SESSION=s1 SESSION=s2 is newest_listener_running)" no
+unset -f api
+
+# A thinking report's answer names messages that arrived during the turn, and the hook hands it to the running turn.
+check_update() { :; }
+touch "$STATE_DIR/joined-t1"; printf '%s' "$VERSION" >"$STATE_DIR/rules-t1"
+state_out() { rm -f "$STATE_DIR/thinking-t1"; curl() { cat >/dev/null; printf '%b' "$reply"; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state thinking <<<'{"session_id":"t1","hook_event_name":"PostToolUse"}'; unset -f curl; }
+reply='Multiplayr: 1 new message in P/T.\n200'
+check "a notice reaches the running turn" "$(state_out)" '{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"Multiplayr: 1 new message in P/T."}}'
+reply='\n204'
+check "no notice prints nothing" "$(state_out)" ''
+reply='this session has not joined a project\n409'
+check "an error answer is not a notice" "$(state_out)" ''
+unset -f check_update
+
 check "--platform names the platform" "$(bash -c 'source "$1" --platform=ANTIGRAVITY; echo "$PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" ANTIGRAVITY
 check "--platform reaches child processes" "$(bash -c 'source "$1" --platform=CODEX; bash -c "echo \$MULTIPLAYR_PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" CODEX
 

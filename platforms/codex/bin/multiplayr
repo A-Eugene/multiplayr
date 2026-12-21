@@ -17,6 +17,8 @@ case $PLATFORM in
   ANTIGRAVITY) SESSION="${MULTIPLAYR_SESSION:-${ANTIGRAVITY_CONVERSATION_ID:-}}" ;;
   *) SESSION="${MULTIPLAYR_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}" ;;
 esac
+# The id the process started with. Claude Code keeps it in CLAUDE_CODE_SESSION_ID after compacting or clearing gives the conversation a new id.
+START_SESSION=$SESSION
 # Agents strip most variables from MCP servers, so state lives under HOME.
 STATE_DIR="$HOME/.cache/multiplayr"
 HOST_CHECK_S=30
@@ -63,6 +65,13 @@ api() {
   out=${out%$'\n'*}
   [[ $status == 2* ]] || die "$out"
   printf '%s\n' "$out"
+}
+
+# The newest id of a conversation that started as $1, as session-start recorded it.
+followed() {
+  local s=
+  [[ -n $1 ]] && s=$(cat "$STATE_DIR/alias-$1" 2>/dev/null)
+  printf '%s' "${s:-$1}"
 }
 
 need_session() { [[ -n $SESSION ]] || die "no session id (set MULTIPLAYR_SESSION)"; }
@@ -200,8 +209,16 @@ cmd_listen() {
   mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
   line=$(cmd_watch --once)
   [[ -n $line ]] || return
+  newest_listener_running && return
   echo "$line" >&2
   exit 2
+}
+
+# True in a listener whose agent a compact moved to a newer id while that id's listener runs, which gets the same wake.
+newest_listener_running() {
+  local newest
+  newest=$(followed "$START_SESSION")
+  [[ $newest != "$SESSION" ]] && kill -0 "$(cat "$STATE_DIR/listen-$newest.pid" 2>/dev/null)" 2>/dev/null
 }
 
 # Turn hooks: reports whether this session's agent is thinking or idle. A running turn is reported at most once a minute.
@@ -213,9 +230,9 @@ check_update() {
   self_update "$PLUGIN_ROOT"
 }
 
-# For a joined Claude Code session: the new rules once after an update, and on each prompt a reminder to restart while its hooks are older than this version needs.
+# For a joined Claude Code session: the new rules once after an update, a notice of messages that arrived during the turn, and on each prompt a reminder to restart while its hooks are older than this version needs.
 hook_notes() {
-  local event=$1 start rules context= message=
+  local event=$1 notice=${2:-} start rules context= message=
   [[ -f $STATE_DIR/joined-$SESSION ]] || return 0
   start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
   start=${start:+$(plugin_version "$start")}
@@ -225,6 +242,7 @@ hook_notes() {
     context="Multiplayr updated to $VERSION. Follow these rules from now on:"$'\n\n'"$(cat "$PLUGIN_ROOT/instructions.md")"
     printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"
   fi
+  [[ -n $notice ]] && context+="${context:+$'\n\n'}$notice"
   if [[ $event == UserPromptSubmit ]] && newer "$HOOKS_VERSION" "$start"; then
     message="Multiplayr $VERSION needs newer hooks than this session loaded (${start:-before 0.4.18}). Restart this session to load them: exit, then run claude --resume."
   fi
@@ -259,26 +277,30 @@ cmd_state() {
   fi
   [[ -n $SESSION && -f $TOKEN_FILE ]] || return 0
   [[ $state == thinking ]] && check_update
-  [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")"
   mark="$STATE_DIR/thinking-$SESSION"
+  local body="{\"state\":\"$state\"}" send=yes out notice=
   if [[ $state == thinking ]]; then
-    [[ -n $(find "$mark" -mmin -1 2>/dev/null) ]] && return 0
-    mkdir -p "$STATE_DIR" && touch "$mark"
+    if [[ -n $(find "$mark" -mmin -1 2>/dev/null) ]]; then send=; else mkdir -p "$STATE_DIR" && touch "$mark"; fi
   else
     rm -f "$mark"
   fi
-  local body="{\"state\":\"$state\"}"
   # A permission prompt or a question dialog waits for the owner, who gets a push with its text.
   case $(json_field notification_type <<<"$input") in
     permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
   esac
-  curl -sS -m 3 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" --data "$body" "$SERVER/api/agent/state" 2>/dev/null || true
+  if [[ -n $send ]]; then
+    out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" --data "$body" "$SERVER/api/agent/state" 2>/dev/null)
+    [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
+  fi
+  [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
+  return 0
 }
 
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
   while IFS= read -r line; do
-    local id reply session=$SESSION
+    local id reply session
+    session=$(followed "$START_SESSION")
     [[ -n $session ]] || session=$(sed -nE 's/.*"thread_id" *: *"([^"]*)".*/\1/p' <<<"$line")
     [[ -n $session ]] || session=$(cat "$STATE_DIR/host-$(host_pid).session" 2>/dev/null)
     id=$(sed -nE 's/.*"id" *: *([0-9]+|"[^"]*").*/\1/p' <<<"$line")
@@ -454,6 +476,18 @@ self_update() {
   ) </dev/null >/dev/null 2>&1 &
 }
 
+# After Claude Code gives this running conversation a new id, records it under the starting id, which the shell keeps, and moves a compacted or cleared session's agent to it.
+follow_new_id() {
+  local source=$1 previous
+  [[ -n $START_SESSION && -n $SESSION && $START_SESSION != "$SESSION" ]] || return 0
+  case $source in compact|clear|resume) ;; *) return 0 ;; esac
+  previous=$(followed "$START_SESSION")
+  mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/alias-$START_SESSION"
+  [[ $source != resume && $previous != "$SESSION" && -f $STATE_DIR/joined-$previous && -f $TOKEN_FILE ]] || return 0
+  [[ $( (api POST /api/agent/rebind -H 'content-type: application/json' -d "{\"from\":\"$(json_escape "$previous")\"}") 2>/dev/null) == moved ]] && mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
+  return 0
+}
+
 cmd_session_start() {
   local root=${1:-$PLUGIN_ROOT}
   link_newest "$root"
@@ -463,6 +497,7 @@ cmd_session_start() {
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
+  [[ $PLATFORM == CLAUDE_CODE ]] && follow_new_id "$(json_field source <<<"$input")"
   if [[ -n $SESSION ]]; then
     local host
     host=$(host_pid)
@@ -494,6 +529,8 @@ cmd_session_start() {
 
 # Sourced by the tests for its functions only.
 [[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
+SESSION=$(followed "$SESSION")
 
 case ${1:-} in
   login) cmd_login ;;
