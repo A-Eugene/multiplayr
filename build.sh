@@ -12,10 +12,9 @@ for dir in platforms/*/; do
   if [[ $name == claude-code ]]; then
     mkdir -p "$dir/commands"
     cp core/commands/*.md "$dir/commands/"
-    { echo; sed 's/^# Multiplayr$/## Rules/' "$dir/instructions.md"; } >> "$dir/commands/join.md"
   else
     mkdir -p "$dir/skills/multiplayr"
-    { cat "core/skill-$name.md"; echo; sed 's/^# Multiplayr$/## Rules/' "$dir/instructions.md"; } > "$dir/skills/multiplayr/SKILL.md"
+    cp "core/skill-$name.md" "$dir/skills/multiplayr/SKILL.md"
   fi
 done
 chmod +x platforms/*/bin/multiplayr

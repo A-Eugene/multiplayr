@@ -106,7 +106,23 @@ reply='\n204'
 check "no notice prints nothing" "$(state_out)" ''
 reply='this session has not joined a project\n409'
 check "an error answer is not a notice" "$(state_out)" ''
+big=$(printf '%09000d' 0)
+rm -f "$STATE_DIR/rules-t1"; printf '%s' "$tmp" >"$STATE_DIR/root-t1"; mkdir -p "$tmp/.claude-plugin"; printf '{ "version": "0.0.1" }' >"$tmp/.claude-plugin/plugin.json"
+PLUGIN_ROOT="$(cd "$(dirname "$0")/../platforms/claude-code" && pwd)" VERSION=9.9.8
+reply="$big\\n200"
+check "new rules that do not fit beside a notice wait" "$(state_out | grep -c 'updated to')$(is test -f "$STATE_DIR/rules-t1")" 0no
+reply='\n204'
+check "the waiting rules come with the next hook" "$(state_out | grep -c 'updated to 9.9.8')$(cat "$STATE_DIR/rules-t1")" 19.9.8
 unset -f check_update
+
+# The server keeps a status under 4,000 characters, and Claude Code cuts a session start over 10,000.
+for name in claude-code codex; do
+  check "the $name rules leave room for the status" "$(( $(wc -m <"$PLUGIN_ROOT/../$name/instructions.md") <= 5800 ))" 1
+done
+api() { echo "joined P as u/a"; }
+check "join prints the current rules" "$(PLATFORM=CLAUDE_CODE SESSION=j1 cmd_join P a | sed -n '1p;3p')" $'joined P as u/a\n# Multiplayr'
+check "the join command holds no copy of the rules" "$(grep -c 'memory_index' "$PLUGIN_ROOT/commands/join.md")" 0
+unset -f api
 
 # The first file edit of a session is refused once while the server names skills to read.
 pre_tool() { (curl() { cat >/dev/null; printf '%b' "$reply"; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<"{\"session_id\":\"t1\",\"tool_name\":\"$1\"}" 2>&1); echo "exit $?"; }

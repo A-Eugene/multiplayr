@@ -28,6 +28,8 @@ RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
 UPDATE_CHECK_MIN=10
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
 HOOKS_VERSION=0.4.20
+# Claude Code hands an agent only the start of a hook's text over 10,000 characters.
+HOOK_TEXT_MAX=9800
 PLUGIN_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 plugin_version() {
   cat "$1"/.claude-plugin/plugin.json "$1"/.codex-plugin/plugin.json "$1"/plugin.json 2>/dev/null | sed -nE 's/.*"version" *: *"([^"]*)".*/\1/p' | head -1
@@ -112,6 +114,11 @@ default_name() {
   printf '%s' "${title:-$(basename "$PWD")}" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-40 | sed -E 's/-+$//'
 }
 
+# The project instructions this session was not given yet, when they fit in $1 characters. An older server has none.
+project_instructions() {
+  curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" "$SERVER/api/agent/instructions${1:+?max=$1}" 2>/dev/null
+}
+
 cmd_join() {
   need_session
   local project=${1:?usage: multiplayr join <project> [name]}
@@ -120,6 +127,11 @@ cmd_join() {
     -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${MULTIPLAYR_MODEL:-}")\"}"
   [[ $PLATFORM == CODEX ]] && start_relay
   mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$SESSION"
+  printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"
+  echo
+  cat "$PLUGIN_ROOT/instructions.md"
+  echo
+  project_instructions
   return 0
 }
 
@@ -240,7 +252,9 @@ hook_notes() {
   rules=${rules:-$start}
   if newer "$VERSION" "$rules"; then
     context="Multiplayr updated to $VERSION. Follow these rules from now on:"$'\n\n'"$(cat "$PLUGIN_ROOT/instructions.md")"
-    printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"
+    # A notice is given only once, so rules that do not fit beside it wait for the next hook.
+    if (( ${#context} + ${#notice} > HOOK_TEXT_MAX )); then context=
+    else printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"; fi
   fi
   [[ -n $notice ]] && context+="${context:+$'\n\n'}$notice"
   if [[ $event == UserPromptSubmit ]] && newer "$HOOKS_VERSION" "$start"; then
@@ -296,7 +310,7 @@ cmd_state() {
   return 0
 }
 
-# Before a Claude Code session's first file edit: refuses that edit once when the project has skills the session has not read, or skills edited or deleted since it read them, naming them.
+# Before a Claude Code session's first file edit: refuses that edit once when the session was not given the project instructions, or the project has skills it has not read, or skills edited or deleted since it read them, naming them.
 cmd_pre_tool() {
   local input notes mark session
   input=$(cat)
@@ -309,7 +323,7 @@ cmd_pre_tool() {
   touch "$mark"
   notes=$(curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/skills" 2>/dev/null) || return 0
   [[ -n $notes ]] || return 0
-  printf 'Multiplayr refused this first file edit of the session once, so you read the project skills before you change files.\n\n%s\n\nThen make the edit again.\n' "$notes" >&2
+  printf 'Multiplayr refused this first file edit of the session once, so you read this before you change files.\n\n%s\n\nThen make the edit again.\n' "$notes" >&2
   exit 2
 }
 
@@ -527,11 +541,16 @@ cmd_session_start() {
       status=$(call_tool status 2>/dev/null)
       if [[ $status == "You are "* ]]; then
         touch "$STATE_DIR/joined-$SESSION"
-        rm -f "$STATE_DIR/skills-$SESSION"
+        # Without the mark the session's first turn reports at once, and the answer carries instructions too long for this hook.
+        rm -f "$STATE_DIR/skills-$SESSION" "$STATE_DIR/thinking-$SESSION"
         [[ $source == resume ]] || curl -sS -m 3 -o /dev/null -X DELETE -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" "$SERVER/api/agent/skills" 2>/dev/null
         local rules="$root/instructions.md"
         [[ -f $rules ]] || rules="$PLUGIN_ROOT/instructions.md"
         context="$(cat "$rules")"$'\n\n'"$status"
+        local room= instructions
+        [[ $PLATFORM == CLAUDE_CODE ]] && room=$(( ${#context} < HOOK_TEXT_MAX ? HOOK_TEXT_MAX - ${#context} : 0 ))
+        instructions=$(project_instructions "$room")
+        [[ -n $instructions ]] && context+=$'\n\n'"$instructions"
         [[ $PLATFORM == CODEX ]] && start_relay
       fi
     fi
