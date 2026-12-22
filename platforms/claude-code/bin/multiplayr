@@ -296,6 +296,23 @@ cmd_state() {
   return 0
 }
 
+# Before a Claude Code session's first file edit: refuses that edit once when the project has skills the session has not read, or skills edited or deleted since it read them, naming them.
+cmd_pre_tool() {
+  local input notes mark session
+  input=$(cat)
+  session=$(json_field session_id <<<"$input")
+  [[ -n $session ]] && SESSION=$(followed "$session")
+  [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
+  case $(json_field tool_name <<<"$input") in Edit|Write|MultiEdit|NotebookEdit) ;; *) return 0 ;; esac
+  mark="$STATE_DIR/skills-$SESSION"
+  [[ -f $mark ]] && return 0
+  touch "$mark"
+  notes=$(curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/skills" 2>/dev/null) || return 0
+  [[ -n $notes ]] || return 0
+  printf 'Multiplayr refused this first file edit of the session once, so you read the project skills before you change files.\n\n%s\n\nThen make the edit again.\n' "$notes" >&2
+  exit 2
+}
+
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
   while IFS= read -r line; do
@@ -492,12 +509,13 @@ cmd_session_start() {
   local root=${1:-$PLUGIN_ROOT}
   link_newest "$root"
   self_update "$root"
-  local input session context=
+  local input session source context=
   input=$(cat)
+  source=$(json_field source <<<"$input")
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  [[ $PLATFORM == CLAUDE_CODE ]] && follow_new_id "$(json_field source <<<"$input")"
+  [[ $PLATFORM == CLAUDE_CODE ]] && follow_new_id "$source"
   if [[ -n $SESSION ]]; then
     local host
     host=$(host_pid)
@@ -509,6 +527,8 @@ cmd_session_start() {
       status=$(call_tool status 2>/dev/null)
       if [[ $status == "You are "* ]]; then
         touch "$STATE_DIR/joined-$SESSION"
+        rm -f "$STATE_DIR/skills-$SESSION"
+        [[ $source == resume ]] || curl -sS -m 3 -o /dev/null -X DELETE -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" "$SERVER/api/agent/skills" 2>/dev/null
         local rules="$root/instructions.md"
         [[ -f $rules ]] || rules="$PLUGIN_ROOT/instructions.md"
         context="$(cat "$rules")"$'\n\n'"$status"
@@ -552,7 +572,7 @@ case ${1:-} in
   relay) cmd_relay ;;
   session-start) shift; cmd_session_start "$@" ;;
   # Events the hook config registers ahead of use, so a later version can act on them without a session restart.
-  hook) cat >/dev/null ;;
+  hook) [[ ${2:-} == PreToolUse ]] && cmd_pre_tool || cat >/dev/null ;;
   reload) cmd_reload ;;
   version) cmd_version ;;
   *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file> [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;

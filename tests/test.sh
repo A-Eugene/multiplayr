@@ -108,6 +108,15 @@ reply='this session has not joined a project\n409'
 check "an error answer is not a notice" "$(state_out)" ''
 unset -f check_update
 
+# The first file edit of a session is refused once while the server names skills to read.
+pre_tool() { (curl() { cat >/dev/null; printf '%b' "$reply"; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<"{\"session_id\":\"t1\",\"tool_name\":\"$1\"}" 2>&1); echo "exit $?"; }
+rm -f "$STATE_DIR/skills-t1"; reply='Project skills you have not read:\n- code-style: before writing code'
+check "a read does not use up the refusal" "$(pre_tool Read)" 'exit 0'
+check "the first edit is refused with the skills" "$(pre_tool Edit | sed -n '4p;$p')" $'- code-style: before writing code\nexit 2'
+check "the next edit goes ahead" "$(pre_tool Edit)" 'exit 0'
+rm -f "$STATE_DIR/skills-t1"; reply=''
+check "no skills to read lets the edit go ahead" "$(pre_tool Write)" 'exit 0'
+
 check "--platform names the platform" "$(bash -c 'source "$1" --platform=ANTIGRAVITY; echo "$PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" ANTIGRAVITY
 check "--platform reaches child processes" "$(bash -c 'source "$1" --platform=CODEX; bash -c "echo \$MULTIPLAYR_PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" CODEX
 
