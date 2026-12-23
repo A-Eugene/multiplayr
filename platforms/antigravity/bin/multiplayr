@@ -55,14 +55,31 @@ json_field() { sed -nE "s/.*\"$1\" *: *\"((\\\\.|[^\"\\\\])*)\".*/\1/p"; }
 json_unescape() { local s=${1//\\\"/\"}; printf '%b' "${s//\\\//\/}"; }
 # A curl config line with this device's token, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
 auth_config() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)"; }
+# A curl config line that sets option $1 to text $2. Text goes this way, never as a curl argument, because Windows rewrites arguments in its own code page and loses characters such as an arrow or an at-least sign.
+config_text() {
+  local value
+  value=$(printf '%s' "$2" | LC_ALL=C sed 's/[\\"]/\\&/g')
+  printf '%s = "%s"\n' "$1" "${value//$'\n'/\\n}"
+}
+# True when $1 fits in one curl config line. Above 100 KB curl drops the line without an error, so a longer body stays an argument.
+fits_config() { local LC_ALL=C line; line=$(config_text data-binary "$1"); (( ${#line} < 95000 )); }
 json_bool() { sed -nE "s/.*\"$1\" *: *(true|false).*/\1/p"; }
 
 # Calls the server as this device and session. Prints the body, fails on HTTP errors.
 api() {
   local method=$1 path=$2; shift 2
-  local out status
+  local out status config
+  local -a args=()
   token >/dev/null || exit 1
-  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$@" "$SERVER$path") || die "server unreachable"
+  config=$(auth_config)
+  while (( $# )); do
+    case $1 in
+      -d) if fits_config "$2"; then config+=$'\n'$(config_text data-binary "$2"); else args+=(--data-binary "$2"); fi; shift 2 ;;
+      --form-string) config+=$'\n'$(config_text form-string "$2"); shift 2 ;;
+      *) args+=("$1"); shift ;;
+    esac
+  done
+  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || die "server unreachable"
   status=${out##*$'\n'}
   out=${out%$'\n'*}
   [[ $status == 2* ]] || die "$out"
@@ -172,9 +189,21 @@ cmd_status() { need_session; call_tool status; }
 
 cmd_upload() {
   need_session
-  local topic=${1:?usage: multiplayr upload <topic> <file> [text]} file=${2:?usage: multiplayr upload <topic> <file> [text]}
-  [[ -f $file ]] || die "no file $file"
-  api POST /api/agent/upload -F "topic=$topic" -F "file=@$file" -F "text=${3:-}"
+  local usage='usage: multiplayr upload <topic> <file>... [text]' text= file last
+  local topic=${1:?$usage}; shift
+  (( $# )) || die "$usage"
+  # A last argument after a file that names no file is the text.
+  last=${!#}
+  if (( $# > 1 )) && [[ ! -f $last ]]; then
+    [[ $last == *[[:space:]]* || $# == 2 ]] || die "no file $last"
+    text=$last
+    set -- "${@:1:$#-1}"
+  fi
+  for file in "$@"; do [[ -f $file ]] || die "no file $file"; done
+  while (( $# )); do
+    file=$1; shift
+    api POST /api/agent/upload --form-string "topic=$topic" -F "file=@$file" --form-string "text=$( (( $# )) || printf '%s' "$text")" || return 1
+  done
 }
 
 cmd_download() {
@@ -205,7 +234,8 @@ cmd_watch() {
         '') event= ;;
         status:*) status=${line#status:} ;;
       esac
-    done < <(curl -sN -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/watch")
+    # exec, so that $! is curl itself: a curl left open after --once exits swallows the next wake.
+    done < <(exec curl -sN -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/watch")
     [[ $status == 204 || $status == 4* ]] && exit 0
     sleep "$RECONNECT_S"
   done
@@ -303,7 +333,7 @@ cmd_state() {
     permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
   esac
   if [[ -n $send ]]; then
-    out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" --data "$body" "$SERVER/api/agent/state" 2>/dev/null)
+    out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
     [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
   [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
@@ -330,13 +360,16 @@ cmd_pre_tool() {
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
   while IFS= read -r line; do
-    local id reply session
+    local id reply session config
+    local -a long=()
     session=$(followed "$START_SESSION")
     [[ -n $session ]] || session=$(sed -nE 's/.*"thread_id" *: *"([^"]*)".*/\1/p' <<<"$line")
     [[ -n $session ]] || session=$(cat "$STATE_DIR/host-$(host_pid).session" 2>/dev/null)
     id=$(sed -nE 's/.*"id" *: *([0-9]+|"[^"]*").*/\1/p' <<<"$line")
-    reply=$(curl -sS -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" \
-      -H "X-Multiplayr-Session: $session" -H "X-Multiplayr-Version: $(client_version)" --data-binary "$line" "$SERVER/api/mcp" 2>/dev/null)
+    config=$(auth_config)
+    if fits_config "$line"; then config+=$'\n'$(config_text data-binary "$line"); else long=(--data-binary "$line"); fi
+    reply=$(curl -sS -X POST -H 'content-type: application/json' -K - <<<"$config" ${long[@]+"${long[@]}"} \
+      -H "X-Multiplayr-Session: $session" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/mcp" 2>/dev/null)
     if [[ $reply == \{* ]]; then
       printf '%s\n' "$reply"
     elif [[ -n $id ]]; then
@@ -594,5 +627,5 @@ case ${1:-} in
   hook) [[ ${2:-} == PreToolUse ]] && cmd_pre_tool || cat >/dev/null ;;
   reload) cmd_reload ;;
   version) cmd_version ;;
-  *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file> [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
+  *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file>... [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
 esac

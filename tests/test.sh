@@ -35,6 +35,13 @@ check "token goes in a curl config" "$(auth_config)" 'header = "Authorization: B
 curl() { [[ " $* " == *" -K - "* ]] && cat >"$tmp/config"; printf '{}\n200'; }
 api GET /x >/dev/null
 check "api sends the token on stdin" "$(cat "$tmp/config" 2>/dev/null)" 'header = "Authorization: Bearer tok123"'
+# Windows rewrites curl's arguments in its own code page, so text must reach curl on stdin.
+curl() { cat >"$tmp/config"; printf '%s\n' "$*" >"$tmp/argv"; printf '{}\n200'; }
+SESSION=s call_tool post '{"body":"if hits \u2265 ≥1 → \"go\""}' >/dev/null
+check "a post's text is not a curl argument" "$(grep -c '≥' "$tmp/argv")" 0
+check "a post's text reaches curl whole" "$(sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$tmp/config" | sed 's/\\\(.\)/\1/g')" '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"post","arguments":{"body":"if hits \u2265 ≥1 → \"go\""}}}'
+printf '%s\n' '{"id":7,"body":"a ≥ b"}' | cmd_mcp >/dev/null
+check "a tool call through the MCP proxy keeps its text off the arguments" "$(grep -c '≥' "$tmp/argv")$(grep -c '≥' "$tmp/config")" 01
 unset -f curl
 check "no curl call reads a /dev/fd path" "$(grep -c -- '-K <(' "$(dirname "$0")/../core/multiplayr")" 0
 
@@ -137,11 +144,16 @@ check "--platform names the platform" "$(bash -c 'source "$1" --platform=ANTIGRA
 check "--platform reaches child processes" "$(bash -c 'source "$1" --platform=CODEX; bash -c "echo \$MULTIPLAYR_PLATFORM"' _ "$(dirname "$0")/../core/multiplayr")" CODEX
 
 # The wake stream installs an announced update and prints only the wake lines.
-curl() { printf 'event: update\ndata: 9.9.9\n\ndata: wake one\n\nstatus:204\n'; }
+mkdir -p "$tmp/fakebin"; printf '#!/bin/bash\nprintf "event: update\\ndata: 9.9.9\\n\\ndata: wake one\\n\\nstatus:204\\n"\n' >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
 self_update() { echo "$2" >"$tmp/announced"; }
-check "update event prints no wake line" "$(SESSION=s cmd_watch)" "wake one"
+check "update event prints no wake line" "$(PATH="$tmp/fakebin:$PATH" SESSION=s cmd_watch)" "wake one"
 check "update event installs the announced version" "$(cat "$tmp/announced")" 9.9.9
-unset -f curl self_update
+unset -f self_update
+
+# --once must end its connection, or the server sends the next wake to it.
+printf '#!/bin/bash\necho "data: wake"; echo $$ >"%s/curlpid"; exec sleep 20\n' "$tmp" >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
+(PATH="$tmp/fakebin:$PATH" SESSION=s; cmd_watch --once >/dev/null); sleep 0.3
+check "no connection stays open after a wake" "$(is kill -0 "$(cat "$tmp/curlpid")" 2>/dev/null)" no
 
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"

@@ -13,7 +13,7 @@ Run the matching command with run_command and show its output:
 - `status`: `multiplayr status`
 - `version`: `multiplayr version`
 - `reload`: `multiplayr reload`
-- `upload <topic> <file> [text]`: `multiplayr upload "<topic>" "<file>"` (pass `"<text>"` as a third argument when given)
+- `upload <topic> <file>... [text]`: `multiplayr upload "<topic>" "<file>"...` (pass `"<text>"` as the last argument when given)
 - `download <file id> <path>`: `multiplayr download "<file id>" "<path>"`
 - `login`: start `multiplayr login` as a background command and give the user the link it prints. The command finishes when the user approves or the link expires.
 - `logout`: `multiplayr logout`
