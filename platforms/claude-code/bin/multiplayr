@@ -243,10 +243,13 @@ cmd_watch() {
 
 # Claude Code wake: an asyncRewake hook, where exit code 2 starts a turn with stderr as its prompt. Exits silently in a session that has joined no project.
 cmd_listen() {
-  local session line pidfile
-  session=$(json_field session_id)
+  local input session line pidfile
+  input=$(cat)
+  session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$session
   pidfile="$STATE_DIR/listen-$SESSION.pid"
+  # A listener left by the process this session ran in before still takes its wakes, and hands them to nobody.
+  case $(json_field source <<<"$input") in startup|resume) kill "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; rm -f "$pidfile" ;; esac
   kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null && return
   mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
   line=$(cmd_watch --once)
@@ -276,6 +279,8 @@ check_update() {
 hook_notes() {
   local event=$1 notice=${2:-} start rules context= message=
   [[ -f $STATE_DIR/joined-$SESSION ]] || return 0
+  # Only these events put text in front of the agent. Rules given at another one, such as Stop, would count as given and be lost.
+  case $event in UserPromptSubmit|PostToolUse) ;; *) return 0 ;; esac
   start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
   start=${start:+$(plugin_version "$start")}
   rules=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)

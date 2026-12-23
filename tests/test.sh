@@ -120,6 +120,9 @@ reply="$big\\n200"
 check "new rules that do not fit beside a notice wait" "$(state_out | grep -c 'updated to')$(is test -f "$STATE_DIR/rules-t1")" 0no
 reply='\n204'
 check "the waiting rules come with the next hook" "$(state_out | grep -c 'updated to 9.9.8')$(cat "$STATE_DIR/rules-t1")" 19.9.8
+rm -f "$STATE_DIR/rules-t1"
+check "the end of a turn does not use up the new rules" "$(curl() { cat >/dev/null; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<'{"session_id":"t1","hook_event_name":"Stop"}')$(is test -f "$STATE_DIR/rules-t1")" no
+printf '%s' "$VERSION" >"$STATE_DIR/rules-t1"
 unset -f check_update
 
 # The server keeps a status under 4,000 characters, and Claude Code cuts a session start over 10,000.
@@ -154,6 +157,14 @@ unset -f self_update
 printf '#!/bin/bash\necho "data: wake"; echo $$ >"%s/curlpid"; exec sleep 20\n' "$tmp" >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
 (PATH="$tmp/fakebin:$PATH" SESSION=s; cmd_watch --once >/dev/null); sleep 0.3
 check "no connection stays open after a wake" "$(is kill -0 "$(cat "$tmp/curlpid")" 2>/dev/null)" no
+
+# A listener that outlived its session's process must not keep the resumed session from listening.
+listen_as() { (SESSION=; cmd_watch() { echo "wake for $1"; }; cmd_listen <<<"{\"session_id\":\"r1\",\"source\":\"$1\"}") 2>&1; }
+for source in resume compact; do
+  sleep 30 & old=$!; echo $old >"$STATE_DIR/listen-r1.pid"
+  got=$(listen_as "$source"); kept=$(is kill -0 $old 2>/dev/null); kill $old 2>/dev/null; wait $old 2>/dev/null
+  [[ $source == resume ]] && check "a resumed session replaces the old listener" "$got $kept" "wake for --once no" || check "a compacted session keeps its listener" "$got $kept" " yes"
+done
 
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"
