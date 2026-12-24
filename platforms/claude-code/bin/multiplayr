@@ -31,6 +31,7 @@ UPDATE_CHECK_MIN=10
 HOOKS_VERSION=0.4.20
 # Claude Code hands an agent only the start of a hook's text over 10,000 characters.
 HOOK_TEXT_MAX=9800
+FOOTER_END="This session restarted on the current Multiplayr version. Stop adding the update footer."
 PLUGIN_ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 plugin_version() {
   cat "$1"/.claude-plugin/plugin.json "$1"/.codex-plugin/plugin.json "$1"/plugin.json 2>/dev/null | sed -nE 's/.*"version" *: *"([^"]*)".*/\1/p' | head -1
@@ -276,7 +277,31 @@ check_update() {
   self_update "$PLUGIN_ROOT"
 }
 
-# For a joined Claude Code session: the new rules once after an update, a notice of messages that arrived during the turn, and on each prompt a reminder to restart while its hooks are older than this version needs.
+# The footer an agent adds to its replies to its owner while its session runs an older version than the given one.
+restart_footer() {
+  local what='this session'
+  [[ $PLATFORM == ANTIGRAVITY ]] && what=Antigravity
+  printf 'This session started on an older version. Until it restarts, end every reply to your owner, but no Multiplayr post, with this line, in place of any earlier version of it: "Multiplayr has just been updated to version %s and only works completely after %s restarts." Stop when your owner tells you to ignore it.' "$1" "$what"
+}
+
+# An MCP reply for session $2 on Codex and Antigravity, whose hooks show the agent nothing during a session: with the restart footer in front once per update, and once after the restart the end of it. The MCP process keeps the version it started with.
+with_footer() {
+  local reply=$1 mark="$STATE_DIR/footer-$2" key='"content":[{"type":"text","text":"' installed given note=
+  if [[ $PLATFORM != CLAUDE_CODE && -n $2 && $reply == *"$key"* ]]; then
+    installed=$(plugin_version "$(installed_root)")
+    given=$(cat "$mark" 2>/dev/null)
+    if newer "$installed" "$VERSION"; then
+      [[ $given == "$installed" ]] || { mkdir -p "$STATE_DIR" && printf '%s' "$installed" >"$mark" && note="Multiplayr updated to $installed. $(restart_footer "$installed")"; }
+    elif [[ -n $given ]]; then
+      rm -f "$mark"
+      note=$FOOTER_END
+    fi
+    [[ -n $note ]] && reply="${reply%%"$key"*}$key$(json_escape "$note"$'\n\n')${reply#*"$key"}"
+  fi
+  printf '%s\n' "$reply"
+}
+
+# For a joined Claude Code session: the new rules and the restart footer once after an update, a notice of messages that arrived during the turn, and on each prompt a reminder to restart while its hooks are older than this version needs.
 hook_notes() {
   local event=$1 notice=${2:-} start rules context= message=
   [[ -f $STATE_DIR/joined-$SESSION ]] || return 0
@@ -287,7 +312,7 @@ hook_notes() {
   rules=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
   rules=${rules:-$start}
   if newer "$VERSION" "$rules"; then
-    context="Multiplayr updated to $VERSION. Follow these rules from now on:"$'\n\n'"$(cat "$PLUGIN_ROOT/instructions.md")"
+    context="Multiplayr updated to $VERSION. $(restart_footer "$VERSION")"$'\n\n'"Follow these rules from now on:"$'\n\n'"$(cat "$PLUGIN_ROOT/instructions.md")"
     # A notice is given only once, so rules that do not fit beside it wait for the next hook.
     if (( ${#context} + ${#notice} > HOOK_TEXT_MAX )); then context=
     else printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"; fi
@@ -386,7 +411,7 @@ cmd_mcp() {
     reply=$(curl -sS -X POST -H 'content-type: application/json' -K - <<<"$config" ${long[@]+"${long[@]}"} \
       -H "X-Multiplayr-Session: $session" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/mcp" 2>/dev/null)
     if [[ $reply == \{* ]]; then
-      printf '%s\n' "$reply"
+      with_footer "$reply" "$session"
     elif [[ -n $id ]]; then
       local message
       message=$(json_escape "${reply:-server unreachable}")
@@ -520,6 +545,10 @@ cmd_reload() {
   [[ -n $SESSION ]] && mkdir -p "$STATE_DIR" && plugin_version "$root" >"$STATE_DIR/rules-$SESSION"
   cat "$root/instructions.md"
   echo
+  local start installed
+  start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
+  installed=$(plugin_version "$root")
+  [[ $PLATFORM == CLAUDE_CODE && -n $start ]] && newer "$installed" "$(plugin_version "$start")" && restart_footer "$installed" && printf '\n\n'
   "$root/bin/multiplayr" status
 }
 
@@ -583,6 +612,8 @@ cmd_session_start() {
     host=$(host_pid)
     mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/host-$host.session"
     printf '%s' "$root" >"$STATE_DIR/root-$SESSION"
+    local updated_to
+    updated_to=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
     rm -f "$STATE_DIR/rules-$SESSION"
     if [[ -f $TOKEN_FILE ]]; then
       local status
@@ -595,6 +626,8 @@ cmd_session_start() {
         local rules="$root/instructions.md"
         [[ -f $rules ]] || rules="$PLUGIN_ROOT/instructions.md"
         context="$(cat "$rules")"$'\n\n'"$status"
+        # The resumed conversation still holds the footer instruction from before the restart.
+        [[ $PLATFORM == CLAUDE_CODE && $source == resume && -n $updated_to ]] && ! newer "$updated_to" "$(plugin_version "$root")" && context+=$'\n\n'"$FOOTER_END"
         local room= instructions
         [[ $PLATFORM == CLAUDE_CODE ]] && room=$(( ${#context} < HOOK_TEXT_MAX ? HOOK_TEXT_MAX - ${#context} : 0 ))
         instructions=$(project_instructions "$room")

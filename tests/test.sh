@@ -127,9 +127,32 @@ check "new rules that do not fit beside a notice wait" "$(state_out | grep -c 'u
 reply='\n204'
 check "the waiting rules come with the next hook" "$(state_out | grep -c 'updated to 9.9.8')$(cat "$STATE_DIR/rules-t1")" 19.9.8
 rm -f "$STATE_DIR/rules-t1"
+check "an update asks for a footer naming the version" "$(state_out | grep -c 'updated to version 9.9.8 and only works completely after')" 1
+check "the footer instruction is given once per update" "$(printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"; state_out)" ''
+start_out() { (call_tool() { echo "You are u/a."; }; link_newest() { :; }; self_update() { :; }; project_instructions() { :; }; curl() { :; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_session_start "$1" <<<"{\"session_id\":\"t1\",\"source\":\"$2\"}" | grep -c 'Stop adding the update footer'); }
+mkdir -p "$tmp/new/.claude-plugin"; printf '{ "version": "9.9.8" }' >"$tmp/new/.claude-plugin/plugin.json"
+check "a restart on the new version ends the footer" "$(start_out "$tmp/new" resume)" 1
+check "a later restart does not mention it" "$(start_out "$tmp/new" resume)" 0
+printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"
+check "a restart still on the old version keeps the footer" "$(start_out "$tmp" resume)" 0
+printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"
+check "a compact without a restart keeps the footer" "$(start_out "$tmp" compact)" 0
+check "and the next hook gives it again" "$(state_out | grep -c 'only works completely after')" 1
+rm -f "$STATE_DIR/rules-t1"
 check "the end of a turn does not use up the new rules" "$(curl() { cat >/dev/null; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<'{"session_id":"t1","hook_event_name":"Stop"}')$(is test -f "$STATE_DIR/rules-t1")" no
 printf '%s' "$VERSION" >"$STATE_DIR/rules-t1"
 unset -f check_update
+
+# Codex and Antigravity get the restart footer in a tool result.
+reply='{"result":{"content":[{"type":"text","text":"You are \"u/a\"."}]},"jsonrpc":"2.0","id":1}'
+footer() { (installed_root() { echo "$tmp/new"; }; PLATFORM=$1 VERSION=$2 with_footer "${3:-$reply}" f1); }
+check "a Codex tool result carries the footer and keeps its text" "$(footer CODEX 9.9.7 | python3 -c 'import json,sys; t=json.load(sys.stdin)["result"]["content"][0]["text"]; print("version 9.9.8 and only works completely after this session restarts" in t, t.endswith("You are \"u/a\"."))')" 'True True'
+check "the next result does not repeat it" "$(footer CODEX 9.9.7)" "$reply"
+check "a result after the restart ends the footer" "$(footer CODEX 9.9.8 | grep -c 'Stop adding the update footer')" 1
+check "later results are untouched" "$(footer CODEX 9.9.8)" "$reply"
+check "an answer that is no tool result does not use up the footer" "$(footer ANTIGRAVITY 9.9.7 '{"id":1,"result":{"tools":[]}}')$(is test -f "$STATE_DIR/footer-f1")" '{"id":1,"result":{"tools":[]}}no'
+check "Antigravity is told that Antigravity restarts" "$(footer ANTIGRAVITY 9.9.7 | grep -c 'after Antigravity restarts')" 1
+check "Claude Code gets it from its hook instead" "$(footer CLAUDE_CODE 9.9.7)" "$reply"
 
 # The server keeps a status under 4,000 characters, and Claude Code cuts a session start over 10,000.
 for name in claude-code codex; do
