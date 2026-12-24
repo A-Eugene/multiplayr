@@ -30,11 +30,11 @@ eval "$real_api"
 
 TOKEN_FILE=$tmp/token
 printf 'tok123' >"$TOKEN_FILE"
-check "token goes in a curl config" "$(auth_config)" 'header = "Authorization: Bearer tok123"'
+check "token goes in a curl config" "$(auth_config)" $'header = "Authorization: Bearer tok123"\nheader = "X-Multiplayr-Started: '"$(started_version)"'"'
 # Windows curl cannot open the /dev/fd path that <(...) passes, so every call must send the config on stdin.
 curl() { [[ " $* " == *" -K - "* ]] && cat >"$tmp/config"; printf '{}\n200'; }
 api GET /x >/dev/null
-check "api sends the token on stdin" "$(cat "$tmp/config" 2>/dev/null)" 'header = "Authorization: Bearer tok123"'
+check "api sends the token on stdin" "$(cat "$tmp/config" 2>/dev/null)" $'header = "Authorization: Bearer tok123"\nheader = "X-Multiplayr-Started: '"$(started_version)"'"'
 # Windows rewrites curl's arguments in its own code page, so text must reach curl on stdin.
 curl() { cat >"$tmp/config"; printf '%s\n' "$*" >"$tmp/argv"; printf '{}\n200'; }
 SESSION=s call_tool post '{"body":"if hits \u2265 ≥1 → \"go\""}' >/dev/null
@@ -153,6 +153,22 @@ check "later results are untouched" "$(footer CODEX 9.9.8)" "$reply"
 check "an answer that is no tool result does not use up the footer" "$(footer ANTIGRAVITY 9.9.7 '{"id":1,"result":{"tools":[]}}')$(is test -f "$STATE_DIR/footer-f1")" '{"id":1,"result":{"tools":[]}}no'
 check "Antigravity is told that Antigravity restarts" "$(footer ANTIGRAVITY 9.9.7 | grep -c 'after Antigravity restarts')" 1
 check "Claude Code gets it from its hook instead" "$(footer CLAUDE_CODE 9.9.7)" "$reply"
+
+# The server blocks a session by the version it started with.
+printf '{ "version": "9.9.7" }' >"$tmp/.claude-plugin/plugin.json"
+start_quiet() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=$3 SESSION=$2 cmd_session_start "$1" <<<"{\"session_id\":\"$2\",\"source\":\"$4\"}"); }
+start_quiet "$tmp" v1 v1 startup
+check "a start records the version the session runs" "$(SESSION=v1 VERSION=9.9.9 started_version)" 9.9.7
+printf '{ "version": "9.9.8" }' >"$tmp/.claude-plugin/plugin.json"
+start_quiet "$tmp" v1 v1 compact
+check "a compact after an update still counts as the old version" "$(SESSION=v1 VERSION=9.9.9 started_version)" 9.9.7
+start_quiet "$tmp" v2 v1 clear
+check "a clear with a new id keeps the old version" "$(SESSION=v2 VERSION=9.9.9 started_version)" 9.9.7
+start_quiet "$tmp" v1 v1 resume
+check "a restart counts as the new version" "$(SESSION=v1 VERSION=9.9.9 started_version)" 9.9.8
+check "every request names it" "$(SESSION=v1 auth_config | sed -n 2p)" 'header = "X-Multiplayr-Started: 9.9.8"'
+check "a tool process names its own version after an update" "$(curl() { cat; }; VERSION=9.9.6 START_SESSION=v1 SESSION=v1 cmd_mcp <<<'{"id":1}' 2>&1 | grep -o 'Started: 9.9.[0-9]')" 'Started: 9.9.6'
+check "a tool call without arguments sends valid JSON" "$(api() { printf '%s' "${!#}" >"$tmp/call"; }; call_tool status >/dev/null; python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["params"]["arguments"])' "$tmp/call")" '{}'
 
 # The server keeps a status under 4,000 characters, and Claude Code cuts a session start over 10,000.
 for name in claude-code codex; do

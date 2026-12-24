@@ -55,8 +55,14 @@ json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s
 json_field() { sed -nE "s/.*\"$1\" *: *\"((\\\\.|[^\"\\\\])*)\".*/\1/p"; }
 # Decodes the escapes in a JSON string's content.
 json_unescape() { local s=${1//\\\"/\"}; printf '%b' "${s//\\\//\/}"; }
-# A curl config line with this device's token, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
-auth_config() { printf 'header = "Authorization: Bearer %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)"; }
+# Curl config lines with this device's token and the version the session started with, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
+auth_config() { printf 'header = "Authorization: Bearer %s"\nheader = "X-Multiplayr-Started: %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)" "${STARTED:-$(started_version)}"; }
+# The version this session started with, which the server checks, because an installed update works only after a restart.
+started_version() {
+  local started
+  started=$(cat "$STATE_DIR/started-$SESSION" 2>/dev/null)
+  printf '%s' "${started:-$VERSION}"
+}
 # A curl config line that sets option $1 to text $2. Text goes this way, never as a curl argument, because Windows rewrites arguments in its own code page and loses characters such as an arrow or an at-least sign.
 config_text() {
   local value
@@ -176,9 +182,11 @@ cmd_rename() {
 
 # Calls one MCP tool and prints the text of every content item, separated by blank lines.
 call_tool() {
-  local reply text first=1
+  local reply text first=1 args=${2:-}
+  # The bash on macOS keeps the backslash of an escaped brace in a default value, which breaks the JSON.
+  [[ -n $args ]] || args='{}'
   reply=$(api POST /api/mcp -H 'content-type: application/json' \
-    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":${2:-{\}}}}") || return 1
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$args}}") || return 1
   while IFS= read -r text; do
     (( first )) || printf '\n\n'
     first=0
@@ -399,6 +407,8 @@ cmd_pre_tool() {
 
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
+  # This process keeps running its own version when an update arrives.
+  local STARTED=$VERSION
   while IFS= read -r line; do
     local id reply session config
     local -a long=()
@@ -612,6 +622,11 @@ cmd_session_start() {
     host=$(host_pid)
     mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/host-$host.session"
     printf '%s' "$root" >"$STATE_DIR/root-$SESSION"
+    # A compact or a clear is no restart, though it can bring a new id.
+    case $source in
+      compact|clear) [[ -f $STATE_DIR/started-$SESSION ]] || cp "$STATE_DIR/started-$START_SESSION" "$STATE_DIR/started-$SESSION" 2>/dev/null ;;
+      *) plugin_version "$root" >"$STATE_DIR/started-$SESSION" ;;
+    esac
     local updated_to
     updated_to=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
     rm -f "$STATE_DIR/rules-$SESSION"
