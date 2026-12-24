@@ -21,6 +21,7 @@ esac
 START_SESSION=$SESSION
 # Agents strip most variables from MCP servers, so state lives under HOME.
 STATE_DIR="$HOME/.cache/multiplayr"
+REPORT_S=${MULTIPLAYR_REPORT_S:-10}
 HOST_CHECK_S=30
 LOGIN_POLL_S=3
 RECONNECT_S=10
@@ -266,7 +267,7 @@ newest_listener_running() {
   [[ $newest != "$SESSION" ]] && kill -0 "$(cat "$STATE_DIR/listen-$newest.pid" 2>/dev/null)" 2>/dev/null
 }
 
-# Turn hooks: reports whether this session's agent is thinking or idle. A running turn is reported at most once a minute.
+# Turn hooks: reports whether this session's agent is thinking or idle. A running turn is reported at most once every REPORT_S seconds, which is also how late a message can reach it.
 # Installs a newer published version in the background, at most once per UPDATE_CHECK_MIN on this machine.
 check_update() {
   local marker="$STATE_DIR/update-check"
@@ -308,6 +309,8 @@ cmd_state() {
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
+  # A subagent shares its parent's session id, and would take the messages meant for the parent.
+  [[ $PLATFORM == CLAUDE_CODE && -n $(json_field agent_id <<<"$input") ]] && return 0
   if [[ $PLATFORM == ANTIGRAVITY ]]; then
     if [[ -n $SESSION && $state == thinking ]]; then
       host=$(host_pid)
@@ -329,7 +332,7 @@ cmd_state() {
   mark="$STATE_DIR/thinking-$SESSION"
   local body="{\"state\":\"$state\"}" send=yes out notice=
   if [[ $state == thinking ]]; then
-    if [[ -n $(find "$mark" -mmin -1 2>/dev/null) ]]; then send=; else mkdir -p "$STATE_DIR" && touch "$mark"; fi
+    if (( $(date +%s) - $(cat "$mark" 2>/dev/null || echo 0) < REPORT_S )); then send=; else mkdir -p "$STATE_DIR" && date +%s >"$mark"; fi
   else
     rm -f "$mark"
   fi
@@ -345,14 +348,21 @@ cmd_state() {
   return 0
 }
 
-# Before a Claude Code session's first file edit: refuses that edit once when the session was not given the project instructions, or the project has skills it has not read, or skills edited or deleted since it read them, naming them.
+# Before a Claude Code session's Yield: refuses it, because no message can reach a session that waits in it, while one whose turn ended wakes for both messages and finished background work.
+# Before its first file edit: refuses that edit once when the session was not given the project instructions, or the project has skills it has not read, or skills edited or deleted since it read them, naming them.
 cmd_pre_tool() {
   local input notes mark session
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$(followed "$session")
   [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
-  case $(json_field tool_name <<<"$input") in Edit|Write|MultiEdit|NotebookEdit) ;; *) return 0 ;; esac
+  case $(json_field tool_name <<<"$input") in
+    Edit|Write|MultiEdit|NotebookEdit) ;;
+    Yield)
+      printf 'Multiplayr refused Yield, because messages from the others cannot reach you while you wait in it. End your turn instead: your background work starts a new turn when it finishes, and so does a new message. Do not wait with sleep or another long foreground command. If you owe the topic an answer after this work, say so there first.\n' >&2
+      exit 2 ;;
+    *) return 0 ;;
+  esac
   mark="$STATE_DIR/skills-$SESSION"
   [[ -f $mark ]] && return 0
   touch "$mark"

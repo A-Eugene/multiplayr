@@ -113,6 +113,12 @@ reply='\n204'
 check "no notice prints nothing" "$(state_out)" ''
 reply='this session has not joined a project\n409'
 check "an error answer is not a notice" "$(state_out)" ''
+reply='Multiplayr: 1 new message in P/T.\n200'
+rm -f "$STATE_DIR/thinking-t1"
+check "a subagent's hook takes no message and uses up no report" "$(curl() { cat >/dev/null; printf '%b' "$reply"; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state thinking <<<'{"session_id":"t1","agent_id":"a1","hook_event_name":"PostToolUse"}')$(is test -f "$STATE_DIR/thinking-t1")" no
+again() { date -d "-$1 seconds" +%s >"$STATE_DIR/thinking-t1" 2>/dev/null || date -v-"$1"S +%s >"$STATE_DIR/thinking-t1"; curl() { cat >/dev/null; printf '%b' "$reply"; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state thinking <<<'{"session_id":"t1","hook_event_name":"PostToolUse"}' | grep -c 'new message'; unset -f curl; }
+check "a report within REPORT_S of the last is skipped" "$(again 3)" 0
+check "a report after REPORT_S brings the messages" "$(again 11)" 1
 big=$(printf '%09000d' 0)
 rm -f "$STATE_DIR/rules-t1"; printf '%s' "$tmp" >"$STATE_DIR/root-t1"; mkdir -p "$tmp/.claude-plugin"; printf '{ "version": "0.0.1" }' >"$tmp/.claude-plugin/plugin.json"
 PLUGIN_ROOT="$(cd "$(dirname "$0")/../platforms/claude-code" && pwd)" VERSION=9.9.8
@@ -140,6 +146,8 @@ rm -f "$STATE_DIR/skills-t1"; reply='Project skills you have not read:\n- code-s
 check "a read does not use up the refusal" "$(pre_tool Read)" 'exit 0'
 check "the first edit is refused with the skills" "$(pre_tool Edit | sed -n '4p;$p')" $'- code-style: before writing code\nexit 2'
 check "the next edit goes ahead" "$(pre_tool Edit)" 'exit 0'
+check "Yield is refused every time, with what to do instead" "$(pre_tool Yield | grep -c 'End your turn instead')$(pre_tool Yield | tail -1)" '1exit 2'
+check "Yield goes ahead in a session that joined nothing" "$( (PLATFORM=CLAUDE_CODE SESSION=; cmd_pre_tool <<<'{"session_id":"nojoin","tool_name":"Yield"}'); echo "exit $?")" 'exit 0'
 rm -f "$STATE_DIR/skills-t1"; reply=''
 check "no skills to read lets the edit go ahead" "$(pre_tool Write)" 'exit 0'
 
