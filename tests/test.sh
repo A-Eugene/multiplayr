@@ -213,5 +213,19 @@ for source in resume compact; do
   [[ $source == resume ]] && check "a resumed session replaces the old listener" "$got $kept" "wake for --once no" || check "a compacted session keeps its listener" "$got $kept" " yes"
 done
 
+# A Stop runs the turn's end report and the listener at once, and the report must reach the server first.
+stop_order() { (
+  : >"$tmp/order"; rm -f "$STATE_DIR/listen-e1.pid"
+  eval "curl() { cat >/dev/null; sleep 0.5; echo idle >>'$tmp/order'; return $1; }"
+  cmd_watch() { echo watch >>"$tmp/order"; }
+  input='{"session_id":"e1","hook_event_name":"Stop"}'
+  cmd_listen <<<"$input" & PLATFORM=CLAUDE_CODE cmd_state idle <<<"$input"; wait $!
+  tr '\n' ' ' <"$tmp/order"; is test -f "$STATE_DIR/ended-e1"
+); }
+check "the turn's end is reported before the stream opens" "$(stop_order 0)" "idle watch no"
+touch "$STATE_DIR/ended-e1"; (curl() { cat >/dev/null; printf '\n204'; }; check_update() { :; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"e1","hook_event_name":"PostToolUse"}')
+check "a mark left by an earlier turn does not open it early" "$(stop_order 0)" "idle watch no"
+check "and the stream opens when that report fails" "$(stop_order 7)" "idle watch no"
+
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"
