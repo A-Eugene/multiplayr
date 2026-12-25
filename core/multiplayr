@@ -35,6 +35,7 @@ STATE_DIR="$HOME/.cache/multiplayr"
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
 UNJOINED_WAIT_S=600
 HOST_CHECK_S=30
+WAKE_AFTER_S=3
 LOGIN_POLL_S=3
 RECONNECT_S=10
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
@@ -319,6 +320,8 @@ cmd_listen() {
   # Refused, as right after a clear: without the file, an older id's listener still delivers.
   [[ -n $line ]] || { [[ $(cat "$pidfile" 2>/dev/null) == $$ ]] && rm -f "$pidfile"; return; }
   newest_listener_running && return
+  # After 8 turns in a row without a tool call, each woken within about 2 seconds, Claude Code wakes the session no more.
+  (( SECONDS < WAKE_AFTER_S )) && sleep $(( WAKE_AFTER_S - SECONDS ))
   echo "$line" >&2
   exit 2
 }

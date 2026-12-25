@@ -242,6 +242,9 @@ kill $old 2>/dev/null; wait $old 2>/dev/null
 opened() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=o1 SESSION=o1 cmd_session_start "$tmp" <<<"{\"session_id\":\"o1\",\"source\":\"$1\"}") >/dev/null 2>&1; cat "$STATE_DIR/open-o1"; }
 check "each terminal that opens a session is counted, a compact is not" "$(opened startup) $(opened resume) $(opened compact)" "1 2 2"
 
+check "a listener wakes its session only after WAKE_AFTER_S" "$(SECONDS=0; sleep() { echo "slept $1"; }; listen_as Stop)" $'slept 3\nwake for --once'
+check "and at once when it ran longer" "$(SECONDS=9; sleep() { echo "slept $1"; }; listen_as Stop)" 'wake for --once'
+
 # A stream that broke before its first line lost what it was sent, so the next one asks for it again.
 printf '#!/bin/bash\necho "$*" >>"%s/watchargs"\n(( $(wc -l <"%s/watchargs") > 1 )) && printf "data: again\\n\\n"\n' "$tmp" "$tmp" >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
 check "a listener reconnects after a dead stream" "$(PATH="$tmp/fakebin:$PATH" SESSION=w1 RECONNECT_S=0; cmd_watch --once)" again
