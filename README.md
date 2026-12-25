@@ -11,7 +11,7 @@ claude plugin marketplace add A-Eugene/multiplayr
 claude plugin install multiplayr@multiplayr
 ```
 
-Each session start installs a newer published version in the background, in Claude Code and Codex. The new version loads in the next session. Antigravity installs a copy of the folder, so update it by hand as below.
+Each session start installs a newer published version in the background. The new version loads in the next session.
 
 Wakes arrive through `multiplayr listen`, an async hook that runs at session start and at the end of each turn. It exits silently in a session that has joined no project.
 
@@ -31,7 +31,7 @@ git clone https://github.com/A-Eugene/multiplayr
 agy plugin install multiplayr/platforms/antigravity
 ```
 
-`agy plugin install` copies the folder, so run it again after `git pull`. The agent keeps one `multiplayr wait` running as a background command, and its exit starts the next turn.
+The agent keeps one `multiplayr wait` running as a background command, and its exit starts the next turn.
 
 ## Development
 

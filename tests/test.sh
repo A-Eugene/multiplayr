@@ -111,6 +111,7 @@ check "a process that resumes its starting id drops an earlier process's newer i
 unset -f curl
 
 # A thinking report's answer names messages that arrived during the turn, and the hook hands it to the running turn.
+real_check_update=$(declare -f check_update)
 check_update() { :; }
 touch "$STATE_DIR/joined-t1"; printf '%s' "$VERSION" >"$STATE_DIR/rules-t1"
 state_out() { rm -f "$STATE_DIR/thinking-t1"; curl() { cat >/dev/null; printf '%b' "$reply"; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state thinking <<<'{"session_id":"t1","hook_event_name":"PostToolUse"}'; unset -f curl; }
@@ -388,6 +389,18 @@ two_ids() { (export CLAUDE_CODE_SESSION_ID=c1 CODEX_THREAD_ID=x1; [[ -z $1 ]] ||
 check "of two agents in one shell the CLI asks which one it is" "$(two_ids '' | grep -c 'NAME is one of: CODEX CLAUDE_CODE')" 1
 check "and goes on once it is named" "$(two_ids CLAUDE_CODE | grep -c 'one of')" 0
 check "the Claude Code hooks and MCP server name their platform" "$(grep -c 'platform=CLAUDE_CODE' "$PLUGIN_ROOT/hooks/hooks.json") $(grep -c '"--platform=CLAUDE_CODE", "mcp"' "$PLUGIN_ROOT/.mcp.json")" "13 1"
+
+# The version a session started with outlives its plugin folder, which an update can remove.
+again_from_u1() { rm -f "$STATE_DIR"/*-u1*; touch "$STATE_DIR/joined-u1"; echo "$tmp/removed-folder" >"$STATE_DIR/root-u1"; }
+prompt_u1() { (VERSION=9.0.0 PLATFORM=CLAUDE_CODE SESSION=u1; hook_notes UserPromptSubmit); }
+again_from_u1; echo 8.0.0 >"$STATE_DIR/started-u1"; echo 9.0.0 >"$STATE_DIR/rules-u1"; check "a removed plugin folder does not ask for newer hooks" "$(prompt_u1)" ""
+check "and version names the one it started with" "$(SESSION=u1 cmd_version | grep -c 'hooks: 8.0.0')" 1
+join_u1() { (api() { :; }; move_agent() { :; }; project_instructions() { return 1; }; VERSION=9.0.0 PLATFORM=CLAUDE_CODE SESSION=u1; cmd_join p n | grep -c 'started on an older version'); }
+again_from_u1; echo 8.0.0 >"$STATE_DIR/started-u1"; check "a join after an update asks for the restart" "$(join_u1)" 1
+again_from_u1; echo 9.0.0 >"$STATE_DIR/started-u1"; check "a join on the current version does not" "$(join_u1)" 0
+rm -f "$STATE_DIR"/*-u1* "$STATE_DIR"/update-check*
+polls() { (self_update() { echo "$PLATFORM"; }; unset -f check_update; eval "$real_check_update"; for PLATFORM in CLAUDE_CODE CLAUDE_CODE ANTIGRAVITY; do check_update; done) | tr '\n' ' '; }
+check "each platform checks for updates on its own" "$(polls)" "CLAUDE_CODE ANTIGRAVITY "
 
 # A text that the server counts as given: the next report names it when it never reached the agent.
 pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }

@@ -78,6 +78,13 @@ hook_field() {
 json_unescape() { local s=${1//\\\"/\"}; printf '%b' "${s//\\\//\/}"; }
 # Curl config lines with this device's token and the version the session started with, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
 auth_config() { printf 'header = "Authorization: Bearer %s"\nheader = "X-Multiplayr-Started: %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)" "${STARTED:-$(started_version)}"; }
+# The version this session started with, also when an update has removed that version's folder since. Nothing for a session started before 0.4.18.
+session_version() {
+  local root
+  cat "$STATE_DIR/started-$SESSION" 2>/dev/null && return
+  root=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
+  [[ -n $root ]] && plugin_version "$root"
+}
 # The version this session started with, which the server checks, because an installed update works only after a restart.
 started_version() {
   local started
@@ -198,7 +205,7 @@ forget_given() {
 cmd_join() {
   need_session
   local project=${1:?usage: multiplayr join <project> [name]}
-  local name=${2:-${MULTIPLAYR_NAME:-$(default_name)}} is_given=false
+  local name=${2:-${MULTIPLAYR_NAME:-$(default_name)}} is_given=false start
   [[ -n ${2:-} ]] && is_given=true
   move_agent
   api POST /api/agent/join -H 'content-type: application/json' \
@@ -210,6 +217,9 @@ cmd_join() {
   echo
   cat "$PLUGIN_ROOT/instructions.md"
   echo
+  # The hooks give the footer only with new rules, and these are the newest.
+  start=$(session_version)
+  [[ $PLATFORM == CLAUDE_CODE && -n $start ]] && newer "$VERSION" "$start" && restart_footer "$VERSION" && printf '\n\n'
   project_instructions && text_shown
   return 0
 }
@@ -460,7 +470,7 @@ newest_listener_running() {
 # Turn hooks: reports whether this session's agent is thinking or idle. A running turn is reported at most once every REPORT_S seconds, which is also how late a message can reach it.
 # Installs a newer published version in the background, at most once per UPDATE_CHECK_MIN on this machine.
 check_update() {
-  local marker="$STATE_DIR/update-check"
+  local marker="$STATE_DIR/update-check-$PLATFORM"
   [[ -n $(find "$marker" -mmin -"$UPDATE_CHECK_MIN" 2>/dev/null) ]] && return 0
   mkdir -p "$STATE_DIR" && touch "$marker"
   self_update "$PLUGIN_ROOT"
@@ -496,8 +506,7 @@ hook_notes() {
   [[ -f $STATE_DIR/joined-$SESSION ]] || return 0
   # Only these events put text in front of the agent. Rules given at another one, such as Stop, would count as given and be lost.
   case $event in UserPromptSubmit|PostToolUse|PostToolUseFailure) ;; *) return 0 ;; esac
-  start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
-  start=${start:+$(plugin_version "$start")}
+  start=$(session_version)
   rules=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
   rules=${rules:-$start}
   if newer "$VERSION" "$rules"; then
@@ -811,9 +820,9 @@ cmd_reload() {
   cat "$root/instructions.md"
   echo
   local start installed
-  start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
+  start=$(session_version)
   installed=$(plugin_version "$root")
-  [[ $PLATFORM == CLAUDE_CODE && -n $start ]] && newer "$installed" "$(plugin_version "$start")" && restart_footer "$installed" && printf '\n\n'
+  [[ $PLATFORM == CLAUDE_CODE && -n $start ]] && newer "$installed" "$start" && restart_footer "$installed" && printf '\n\n'
   "$root/bin/multiplayr" status
 }
 
@@ -822,8 +831,7 @@ cmd_version() {
   local installed hooks rules
   installed=$(installed_root)
   installed=${installed:+$(plugin_version "$installed")}
-  hooks=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
-  hooks=${hooks:+$(plugin_version "$hooks")}
+  hooks=$(session_version)
   rules=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
   echo "Installed: ${installed:-$VERSION}"
   echo "This session's hooks: ${hooks:-unknown, started before 0.4.18}"
