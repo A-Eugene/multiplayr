@@ -93,6 +93,7 @@ check "a compact moves the agent from the old id" "$(cat "$tmp/rebinds")" "s2<PO
 check "the joined mark follows the agent" "$(is test -f "$STATE_DIR/joined-s2")$(is test -f "$STATE_DIR/joined-s1")" yesno
 START_SESSION=s1 SESSION=s3 follow_new_id compact
 check "a second compact moves it from the previous new id" "$(tail -1 "$tmp/rebinds" | cut -d'<' -f1)$(grep -o 'from[^}]*' <<<"$(tail -1 "$tmp/rebinds")")" 's3from":"s2"'
+check "the open terminal is counted under the newest id only" "$(cd "$STATE_DIR" && echo open-*)" open-s3
 START_SESSION=s1 SESSION=s9 follow_new_id resume
 check "a resume points the shell at the resumed id without moving the agent" "$(followed s1) $(wc -l <"$tmp/rebinds")" "s9 2"
 echo 1 >"$STATE_DIR/listen-s9.pid"
@@ -247,6 +248,10 @@ for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [[ -s $tmp/strea
 check "a running listener holds a stream" "$(is kill -0 "$(cat "$tmp/streampid")" 2>/dev/null)" yes
 closed() { (PLATFORM=CLAUDE_CODE STATE_DIR="$HOME/.cache/multiplayr" START_SESSION=k1 SESSION=$2; curl() { cat >/dev/null; }; cmd_state idle <<<"{\"session_id\":\"$2\",\"hook_event_name\":\"SessionEnd\",\"reason\":\"$1\"}"); sleep 1; is kill -0 "$(cat "$tmp/streampid")" 2>/dev/null; }
 check "a clear keeps the stream" "$(closed clear k1)" yes
+echo 2 >"$HOME/.cache/multiplayr/open-k1"
+check "closing one of two terminals of a session keeps it" "$(closed other k1)" yes
+check "so does closing a terminal that moved from it to another session" "$(closed other k2)" yes
+rm "$HOME/.cache/multiplayr/open-k1"
 check "closing the session ends it, also after a compact gave a new id" "$(closed other k2) $(is kill -0 $old 2>/dev/null)" "no no"
 kill -9 $old "$(cat "$tmp/streampid")" 2>/dev/null; wait $old 2>/dev/null
 bash -c 'exec sleep 20' api/agent/watch & old=$!
