@@ -40,6 +40,7 @@ SESSION_GONE_S=${MULTIPLAYR_SESSION_GONE_S:-45}
 WAKE_AFTER_S=4
 LOGIN_POLL_S=3
 RECONNECT_S=10
+SIGNED_OUT_S=60
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
 UPDATE_CHECK_MIN=10
 UPDATE_WAIT_S=5
@@ -166,22 +167,26 @@ cmd_logout() {
 }
 
 cmd_login() {
-  local start url poll status out old=
+  local start url poll status out token user old=
   start=$(curl -sS -X POST -H 'content-type: application/json' -d "{\"name\":\"$(json_escape "$(hostname)")\"}" "$SERVER/api/device/start") || die "server unreachable"
   url=$(json_field url <<<"$start"); poll=$(json_field poll <<<"$start")
   [[ -n $poll ]] || die "$start"
   echo "Open $url and approve"
   while true; do
     sleep "$LOGIN_POLL_S"
-    out=$(curl -sS -X POST -w '\n%{http_code}' -H 'content-type: application/json' -d "{\"poll\":\"$poll\"}" "$SERVER/api/device/poll") || continue
+    # On stdin, because whoever reads this token in the process list could fetch the device's token with it.
+    out=$(curl -sS -D - -w '\n%{http_code}' -H 'content-type: application/json' -K - <<<"$(config_text data-binary "{\"poll\":\"$poll\"}")" "$SERVER/api/device/poll") || continue
     status=${out##*$'\n'}
     case $status in
       200)
+        # The token is the whole body, after the headers.
+        token=${out%$'\n'*} token=${token##*$'\n'}
+        user=$(grep -i '^x-multiplayr-user:' <<<"$out" | tr -d ' \r' | cut -d: -f2)
         [[ -f $TOKEN_FILE ]] && old=$(auth_config)
-        mkdir -p "$CONFIG_DIR" && (umask 077; printf '%s' "${out%$'\n'*}" >"$TOKEN_FILE.new") && mv -f "$TOKEN_FILE.new" "$TOKEN_FILE" ||
+        mkdir -p "$CONFIG_DIR" && (umask 077; printf '%s' "$token" >"$TOKEN_FILE.new") && mv -f "$TOKEN_FILE.new" "$TOKEN_FILE" ||
           die "cannot write $TOKEN_FILE. Sign the new device out on your account page: $SERVER/account"
         [[ -z $old ]] || revoke_token "$old"
-        echo "Signed in"
+        echo "Signed in${user:+ as $user}"
         return ;;
       410) echo "Link expired, run login again"; exit 1 ;;
     esac
@@ -383,8 +388,14 @@ cmd_watch() {
     # The sh writes its parent's id, which is this process's and so curl's.
     # The server sends something every 25 seconds. A silent stream is a dead connection, which can take minutes to show as closed.
     done < <(sh -c 'echo $PPID' >"$STATE_DIR/stream-$SESSION.pid"; exec curl -sN --speed-limit 1 --speed-time 60 -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${started:+-H} ${started:+"X-Multiplayr-Start: $started"} "$SERVER/api/agent/watch")
-    [[ $status == 204 || $status == 4* ]] && exit 0
-    sleep "$RECONNECT_S"
+    if [[ $status == 401 && -f $STATE_DIR/joined-$SESSION && ( -n ${IS_LISTENER:-} || $once != --once ) ]]; then
+      # Signed out. The machine can sign in again while the session runs, and nothing else would open the stream then.
+      [[ -z ${IS_LISTENER:-} ]] || session_alive || exit 0
+      sleep "$SIGNED_OUT_S"
+    else
+      [[ $status == 204 || $status == 4* ]] && exit 0
+      sleep "$RECONNECT_S"
+    fi
     # In a listener this loop is a child, and $$ is the listener: when it was killed by force, nobody takes the next wake.
     kill -0 $$ 2>/dev/null || exit 0
     # It ends after its first line, so it has printed none, and what the server sent into the old stream was lost.

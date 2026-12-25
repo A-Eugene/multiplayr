@@ -450,12 +450,24 @@ no_update
 
 # Signing in and out says only what is true.
 sign() { (TOKEN_FILE="$tmp/sign/token" CONFIG_DIR="$tmp/sign" LOGIN_POLL_S=0; mv() { ${broken:+false} command mv "$@"; }
-  curl() { local config=; [[ $* == *"-K -"* ]] && config=$(cat); case "$*" in *start*) echo '{"url":"u","poll":"p"}' ;; *poll*) printf 'new\n200' ;; *logout*) echo "revokes $(grep -o 'Bearer [a-z]*' <<<"$config") with $(cat "$TOKEN_FILE" 2>/dev/null) in place" >>"$tmp/sign-log"; printf %s "$answer" ;; esac; }; "$1") 2>&1 | tail -1; }
+  curl() { local config=; [[ $* == *"-K -"* ]] && config=$(cat); case "$*" in *device/start*) echo '{"url":"u","poll":"p"}' ;; *device/poll*) echo "$*" >"$tmp/poll-args"; echo "$config" >"$tmp/poll-config"; printf 'HTTP/2 200\r\nx-multiplayr-user: ann\r\n\r\nnew\n200' ;; *logout*) echo "revokes $(grep -o 'Bearer [a-z]*' <<<"$config") with $(cat "$TOKEN_FILE" 2>/dev/null) in place" >>"$tmp/sign-log"; printf %s "$answer" ;; esac; }; "$1") 2>&1 | tail -1; }
 signed_in_as() { mkdir -p "$tmp/sign"; printf %s "$1" >"$tmp/sign/token"; : >"$tmp/sign-log"; }
-signed_in_as old; check "a new sign-in is in place before the old one ends" "$(answer=200 sign cmd_login) $(cat "$tmp/sign-log")" "Signed in revokes Bearer old with new in place"
+signed_in_as old; check "a new sign-in is in place before the old one ends" "$(answer=200 sign cmd_login) $(cat "$tmp/sign-log")" "Signed in as ann revokes Bearer old with new in place"
+check "the poll token stays out of the process list" "$(grep -c '"p"' "$tmp/poll-args") $(grep -c 'poll.*p' "$tmp/poll-config")" "0 1"
 signed_in_as old; check "a sign-in that cannot be stored says so and keeps the old one" "$(broken=yes sign cmd_login | grep -c 'cannot write') $(cat "$tmp/sign/token") $(wc -l <"$tmp/sign-log" | tr -d ' ')" "1 old 0"
 signed_in_as old; check "a sign-out ends the token" "$(answer=200 sign cmd_logout) $(is test -f "$tmp/sign/token")" "Signed out no"
 signed_in_as old; check "without the server it points to the account page" "$(answer=000 sign cmd_logout | grep -c '/account') $(is test -f "$tmp/sign/token")" "1 no"
+
+# A session that runs on while its machine is signed out.
+signed_out_then() { local answers="$1"; shift; : >"$tmp/watches"; (IS_LISTENER=${2-yes} SIGNED_OUT_S=0 RECONNECT_S=0 HOST=$$ PLATFORM=CLAUDE_CODE SESSION=w9; exec() { "$@"; }; session_alive() { ${closed:+false}; }
+  curl() { cat >/dev/null; echo x >>"$tmp/watches"; local n; n=$(wc -l <"$tmp/watches" | tr -d ' '); (( n > $(wc -w <<<"$answers") )) && n=$(wc -w <<<"$answers"); n=$(cut -d' ' -f"$n" <<<"$answers"); [[ $n == 200 ]] && printf 'data: hello\n\n' || printf '\nstatus:%s\n' "$n"; }; cmd_watch $1); echo "tries $(wc -l <"$tmp/watches" | tr -d ' ')"; }
+touch "$STATE_DIR/joined-w9"
+check "a listener waits for the next sign-in" "$(signed_out_then '401 401 200' --once)" $'hello\ntries 3'
+check "but not after its session has ended" "$(closed=yes signed_out_then '401 401 200' --once)" "tries 1"
+check "and a session of no project ends it" "$(signed_out_then '401 204 200' --once)" "tries 2"
+check "Antigravity's wait still returns" "$(signed_out_then '401 401 200' --once '')" "tries 1"
+rm -f "$STATE_DIR"/*-w9*; check "a session that never joined does not ask again" "$(signed_out_then '401 401 200' --once)" "tries 1"
+rm -f "$STATE_DIR"/*-w9*
 
 # A text that the server counts as given: the next report names it when it never reached the agent.
 pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }
