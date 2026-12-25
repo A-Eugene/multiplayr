@@ -275,7 +275,8 @@ cmd_watch() {
     # In a listener this loop is a child, and $$ is the listener: when it was killed by force, nobody takes the next wake.
     kill -0 $$ 2>/dev/null || exit 0
     # It ends after its first line, so it has printed none, and what the server sent into the old stream was lost.
-    [[ $once == --once ]] && started=reconnect
+    # Before a first stream has opened, the server may still count the turn that ended as running.
+    [[ $once == --once && $started != reconnect ]] && { [[ $status == 200 ]] && started=reconnect || started=yes; }
   done
 }
 
@@ -490,11 +491,11 @@ cmd_state() {
       ;;
   esac
   if [[ -n $send ]]; then
-    local file report= lost= failure lost_files=()
+    local file pid report= lost= failure lost_files=()
     if [[ $PLATFORM == CLAUDE_CODE ]]; then
       # A report whose process ended without printing its answer. The server gives that answer again.
       for file in "$STATE_DIR/pending-$SESSION".*; do
-        [[ -f $file ]] && ! runs "$(cat "$file")" 'multiplayr.* state' && { lost+="${lost:+,}\"${file##*.}\""; lost_files+=("$file"); }
+        [[ -f $file ]] && read -r pid <"$file" && ! runs "$pid" 'multiplayr.* state' && { lost+="${lost:+,}\"${file##*.}\""; lost_files+=("$file"); }
       done
       [[ -n $lost ]] && body="${body%\}},\"lost\":[$lost]}"
       if [[ $state == thinking ]]; then
@@ -507,7 +508,7 @@ cmd_state() {
     failure=$?
     # After a time limit or a cut connection, the server can have counted an answer as given that never came whole.
     case $failure in
-      0) [[ -n $lost ]] && rm -f "${lost_files[@]}" ;;
+      0) [[ -n $lost && ${out##*$'\n'} =~ ^(200|204|409)$ ]] && rm -f "${lost_files[@]}" ;;
       6|7) ;;
       *) report= ;;
     esac
@@ -749,7 +750,7 @@ count_open() {
 
 # After Claude Code gives this running conversation a new id, records it under the starting id, which the shell keeps, and moves a compacted or cleared session's agent to it.
 follow_new_id() {
-  local source=$1 previous
+  local source=$1 previous file
   # This process runs its starting id, so an id that an earlier process moved to from there is not its own.
   [[ $START_SESSION == "$SESSION" && $source =~ ^(startup|resume)$ ]] && rm -f "$STATE_DIR/alias-$START_SESSION"
   [[ -n $START_SESSION && -n $SESSION && $START_SESSION != "$SESSION" ]] || return 0
@@ -758,7 +759,9 @@ follow_new_id() {
   mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/alias-$START_SESSION"
   [[ $source != resume && $previous != "$SESSION" ]] && { count_open "$previous" -1; count_open "$SESSION" 1; }
   [[ $source != resume && $previous != "$SESSION" && -f $STATE_DIR/joined-$previous && -f $TOKEN_FILE ]] || return 0
-  [[ $( (api POST /api/agent/rebind -H 'content-type: application/json' -d "{\"from\":\"$(json_escape "$previous")\"}") 2>/dev/null) == moved ]] && mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
+  [[ $( (api POST /api/agent/rebind -H 'content-type: application/json' -d "{\"from\":\"$(json_escape "$previous")\"}") 2>/dev/null) == moved ]] || return 0
+  mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
+  for file in "$STATE_DIR/pending-$previous".*; do [[ -f $file ]] && mv -f "$file" "$STATE_DIR/pending-$SESSION.${file##*.}"; done
   return 0
 }
 
@@ -791,8 +794,8 @@ cmd_session_start() {
     rm -f "$STATE_DIR/rules-$SESSION" "$STATE_DIR/rules-$SESSION".*
     if [[ -f $TOKEN_FILE ]]; then
       local status
-      # On a start or a resume, this call must not confirm what a listener of the old process was sent. The new listener's stream gives that again.
-      case $source in startup|resume) status=$(call_tool status '' "$source" 2>/dev/null) ;; *) status=$(call_tool status 2>/dev/null) ;; esac
+      # With the source, this call neither starts a turn nor confirms what a listener was sent.
+      status=$(call_tool status '' "$source" 2>/dev/null)
       if [[ $status == "You are "* ]]; then
         touch "$STATE_DIR/joined-$SESSION"
         # Without the mark the session's first turn reports at once, and the answer carries instructions too long for this hook.

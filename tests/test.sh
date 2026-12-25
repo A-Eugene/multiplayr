@@ -242,7 +242,8 @@ kill $old 2>/dev/null; wait $old 2>/dev/null
 opened() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=o1 SESSION=o1 cmd_session_start "$tmp" <<<"{\"session_id\":\"o1\",\"source\":\"$1\"}") >/dev/null 2>&1; cat "$STATE_DIR/open-o1"; }
 check "each terminal that opens a session is counted, a compact is not" "$(opened startup) $(opened resume) $(opened compact)" "1 2 2"
 
-check "a listener wakes its session only after WAKE_AFTER_S" "$(SECONDS=0; sleep() { (( $1 >= 3 )) && echo slept; }; listen_as Stop)" $'slept\nwake for --once'
+check "a listener waits before it wakes its session" "$(SECONDS=0; sleep() { (( $1 >= 2 )) && echo slept; }; listen_as Stop)" $'slept\nwake for --once'
+check "at least 3 real seconds, of which bash can count one too many" "$(( WAKE_AFTER_S >= 4 ))" 1
 check "and at once when it ran longer" "$(SECONDS=9; sleep() { echo "slept $1"; }; listen_as Stop)" 'wake for --once'
 
 # A stream that broke before its first line lost what it was sent, so the next one asks for it again.
@@ -339,11 +340,12 @@ reply='not joined\n409'; state_out
 check "a session that joined nothing does not ask at each tool call" "$(is test -f "$STATE_DIR/joined-t1")$(( $(cat "$STATE_DIR/thinking-t1") > $(date +%s) + 500 ))" no1
 
 # An answer that never arrived is named in the next report, so the server gives it again.
-report_as() { rm -f "$STATE_DIR/thinking-l1"; (eval "curl() { cat >\"\$tmp/config\"; printf 'news\\n200'; return $1; }"; PLATFORM=CLAUDE_CODE cmd_state "$2" <<<"{\"session_id\":\"l1\",\"hook_event_name\":\"$3\"}") | grep -c news; }
+report_as() { rm -f "$STATE_DIR/thinking-l1"; (eval "curl() { cat >\"\$tmp/config\"; printf 'news\\n${4:-200}'; return $1; }"; PLATFORM=CLAUDE_CODE cmd_state "$2" <<<"{\"session_id\":\"l1\",\"hook_event_name\":\"$3\"}") | grep -c news; }
 lost_ids() { tr -d '\\' <"$tmp/config" | sed -n 's/.*"lost":\[\([^]]*\)\].*/\1/p'; }
 pending() { (cd "$STATE_DIR"; for f in pending-l1.*; do [[ -f $f ]] && echo "\"${f#*.}\""; done); }
 check "an answer cut off by the time limit is not shown" "$(report_as 28 thinking PostToolUse)" 0
 id=$(pending)
+check "a server error keeps it for the next report" "$(report_as 0 idle Stop 500 >/dev/null; pending)" "$id"
 check "the turn's end names it" "$(report_as 0 idle Stop >/dev/null; lost_ids)" "$id"
 check "once" "$(pending)$(report_as 0 thinking PostToolUse; lost_ids)" 1
 check "a report that never left is not named" "$(report_as 7 thinking PostToolUse)$(pending)" 0
