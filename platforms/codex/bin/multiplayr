@@ -42,7 +42,8 @@ LOGIN_POLL_S=3
 RECONNECT_S=10
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
 UPDATE_CHECK_MIN=10
-UPDATE_WAIT_S=${MULTIPLAYR_UPDATE_WAIT_S:-5}
+UPDATE_WAIT_S=5
+UPDATE_TRIES=240
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
 HOOKS_VERSION=0.4.20
 # Claude Code hands an agent only the start of a hook's text over 10,000 characters.
@@ -93,7 +94,10 @@ session_version() {
   local root
   cat "$STATE_DIR/started-$SESSION" 2>/dev/null && return
   root=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
-  [[ -n $root ]] && plugin_version "$root"
+  [[ -n $root ]] || return
+  root=$(plugin_version "$root")$'\n'${root##*[/\\]}
+  # Claude Code names the folder after the version.
+  grep -m1 -E '^[0-9]+(\.[0-9]+)+$' <<<"$root"
 }
 # A curl config line that sets option $1 to text $2. Text goes this way, never as a curl argument, because Windows rewrites arguments in its own code page and loses characters such as an arrow or an at-least sign.
 config_text() {
@@ -334,7 +338,7 @@ cmd_download() (
 # With --once it exits after the first line, which is how a background command wakes an agent that has no monitor.
 # An update event installs the announced version instead of printing a line.
 cmd_watch() {
-  local once=${1:-} started=${2:-} status event pidfile= gone=
+  local once=${1:-} started=${2:-} status event curl pidfile= gone=
   need_session
   if [[ $once == --once ]]; then
     pidfile="$STATE_DIR/wait-$SESSION.pid"
@@ -343,21 +347,23 @@ cmd_watch() {
   fi
   mkdir -p "$STATE_DIR"
   while true; do
-    status= event=
+    status= event= curl=
     while IFS= read -r line; do
+      # Before an update starts a background process of its own.
+      curl=${curl:-$!}
       # The server sends a comment line every 25 seconds. A new MCP process can take a moment to follow the old one.
       if [[ $line == :* && -n ${IS_LISTENER:-} ]]; then
         if session_alive; then gone=; else gone=${gone:-$SECONDS}; fi
-        [[ -n $gone ]] && (( SECONDS - gone >= SESSION_GONE_S )) && { kill "$!" 2>/dev/null; exit 0; }
+        [[ -n $gone ]] && (( SECONDS - gone >= SESSION_GONE_S )) && { kill "$curl" 2>/dev/null; exit 0; }
       fi
       case $line in
         event:*) event=${line#event: } ;;
         data:*) [[ $event == update ]] && { self_update "$PLUGIN_ROOT" "${line#data: }"; continue; }
-          echo "${line#data: }"; [[ $once == --once ]] && { kill "$!" 2>/dev/null; exit 0; } ;;
+          echo "${line#data: }"; [[ $once == --once ]] && { kill "$curl" 2>/dev/null; exit 0; } ;;
         '') event= ;;
         status:*) status=${line#status:} ;;
       esac
-    # exec, so that $! is curl itself: a curl left open after --once exits swallows the next wake.
+    # exec, so that $curl is curl itself: a curl left open after --once exits swallows the next wake.
     # The sh writes its parent's id, which is this process's and so curl's.
     # The server sends something every 25 seconds. A silent stream is a dead connection, which can take minutes to show as closed.
     done < <(sh -c 'echo $PPID' >"$STATE_DIR/stream-$SESSION.pid"; exec curl -sN --speed-limit 1 --speed-time 60 -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${started:+-H} ${started:+"X-Multiplayr-Start: $started"} "$SERVER/api/agent/watch")
@@ -853,7 +859,7 @@ installed_version() {
   plugin_version "$root"
 }
 
-# Waits until no other session of this machine installs this platform's plugin, and keeps the others waiting. False after 20 minutes.
+# Waits until no other session of this machine installs this platform's plugin, and keeps the others waiting. False after about 20 minutes, or when the state folder takes no lock.
 lock_update() {
   local lock="$STATE_DIR/update-lock-$PLATFORM" holder tries=0
   mkdir -p "$STATE_DIR"
@@ -861,7 +867,7 @@ lock_update() {
     holder=$(cat "$lock/pid" 2>/dev/null)
     # An install that was killed, or that hangs.
     if [[ -n $holder ]] && ! kill -0 "$holder" 2>/dev/null || [[ -n $(find "$lock" -prune -mmin +10 2>/dev/null) ]]; then rm -rf "$lock"; continue; fi
-    (( ++tries * UPDATE_WAIT_S > 1200 )) && return 1
+    [[ -d $lock || -w $STATE_DIR ]] && (( ++tries < UPDATE_TRIES )) || return 1
     sleep "$UPDATE_WAIT_S"
   done
   # The sh writes its parent's id, which is this background process's. $$ is the hook, which ends before the install.
@@ -878,14 +884,18 @@ self_update() {
     *) return ;;
   esac
   (
-    local installed latest
+    local installed latest lock holder
     installed=$(installed_version "$root")
     latest=${announced:-$(curl -sS -m 5 "$RELEASE_URL/platforms/$manifest" 2>/dev/null | json_field version)}
     latest=${latest:-$installed}
-    newer "$latest" "$installed" && lock_update || exit
-    trap 'rm -rf "$STATE_DIR/update-lock-$PLATFORM"' EXIT
+    # Also moves the link to a version that something else installed.
+    newer "$latest" "$installed" || { link_newest "$root"; exit; }
+    lock_update || exit
+    lock="$STATE_DIR/update-lock-$PLATFORM" holder=$(cat "$STATE_DIR/update-lock-$PLATFORM/pid")
+    # Another session may have taken over the lock of an install that hung.
+    trap '[[ $(cat "$lock/pid" 2>/dev/null) == "$holder" ]] && rm -rf "$lock"' EXIT
     # Another session may have installed it meanwhile.
-    newer "$latest" "$(installed_version "$root")" && eval "$update" && link_newest "$root"
+    newer "$latest" "$(installed_version "$root")" && ! eval "$update" || link_newest "$root"
   ) </dev/null >/dev/null 2>&1 &
 }
 
@@ -953,7 +963,8 @@ cmd_session_start() {
     # A compact or a clear is no restart, though it can bring a new id.
     case $source in
       compact|clear) [[ -f $STATE_DIR/started-$SESSION ]] || cp "$STATE_DIR/started-$START_SESSION" "$STATE_DIR/started-$SESSION" 2>/dev/null ;;
-      *) plugin_version "$root" >"$STATE_DIR/started-$SESSION" ;;
+      # A resume inside a session whose plugin folder is gone keeps the record.
+      *) [[ -z $(plugin_version "$root") ]] || plugin_version "$root" >"$STATE_DIR/started-$SESSION" ;;
     esac
     local updated_to
     updated_to=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)

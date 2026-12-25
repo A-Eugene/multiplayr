@@ -418,21 +418,33 @@ check "a start in a blocked session says so" "$( (link_newest() { :; }; self_upd
 check "Codex reports the installed version and the running one" "$( (installed_root() { echo "$tmp/new"; }; PLATFORM=CODEX VERSION=8.0.0 client_version; PLATFORM=CODEX STARTED=8.0.0 auth_config | grep -o 'Started[^"]*') | tr '\n' ' ')" "9.0.0Started: 8.0.0 "
 rm -f "$STATE_DIR"/*-u1*
 
+again_from_u1; echo /x/multiplayr/8.1.0 >"$STATE_DIR/root-u1"; check "a removed folder's name still tells the version" "$(SESSION=u1 session_version)" 8.1.0
+echo 8.0.0 >"$STATE_DIR/started-u1"; start_quiet /x/none u1 u1 resume >/dev/null; check "a resume without the folder keeps the record" "$(SESSION=u1 session_version)" 8.0.0
+rm -f "$STATE_DIR"/*-u1*
+# An update that comes before a wake starts its own background process.
+mkdir -p "$tmp/fake"; printf '#!/usr/bin/env bash\necho $$ >"%s"\n(printf "event: update\\ndata: 9.0.0\\n\\n"; sleep 1; printf "data: hello\\n\\n") &\nexec sleep 5\n' "$tmp/curl-pid" >"$tmp/fake/curl"; chmod +x "$tmp/fake/curl"
+wake_after_update() { (self_update() { sleep 3 & echo $! >"$tmp/updater"; }; PATH="$tmp/fake:$PATH" PLATFORM=CLAUDE_CODE SESSION=u2 cmd_watch --once >/dev/null); sleep 0.3; kill -0 "$(cat "$tmp/updater")" 2>/dev/null && echo installs; kill -0 "$(cat "$tmp/curl-pid")" 2>/dev/null && echo curl; }
+check "a wake during an install ends the stream and not the install" "$(wake_after_update)" installs
+rm -f "$STATE_DIR"/*-u2*
+
 # Sessions of one machine that hear of a release at once.
 cache="$tmp/cc/plugins/cache/multiplayr/multiplayr"
 add_install() { mkdir -p "$cache/$1/bin" "$cache/$1/.claude-plugin"; echo "{ \"version\": \"$1\" }" >"$cache/$1/.claude-plugin/plugin.json"; printf '#!/bin/sh\n' >"$cache/$1/bin/multiplayr"; chmod +x "$cache/$1/bin/multiplayr"; }
-updates() { (unset -f self_update; eval "$real_self_update"; link_newest() { :; }; export CLAUDE_CONFIG_DIR="$tmp/cc"; UPDATE_WAIT_S=0.2 PLATFORM=CLAUDE_CODE
+updates() { (unset -f self_update; eval "$real_self_update"; export CLAUDE_CONFIG_DIR="$tmp/cc"; UPDATE_WAIT_S=0.2 PLATFORM=CLAUDE_CODE
   claude() { [[ $* == *"marketplace update"* ]] && return; echo x >>"$tmp/installs"; sleep 0.5; [[ $(wc -l <"$tmp/installs") -gt ${fails_first:-0} ]] && add_install 2.0.0; }
+  link_newest() { echo x >>"$tmp/linked"; }; UPDATE_TRIES=40
   for i in $(seq "$1"); do self_update "$cache/1.0.0" 2.0.0; done; wait); wc -l <"$tmp/installs" | tr -d ' '; }
 no_update() { rm -rf "$cache/2.0.0" "$STATE_DIR"/update-lock-*; : >"$tmp/installs"; }
 add_install 1.0.0
 no_update; check "four sessions install a release once" "$(updates 4)" 1
 check "and leave no lock" "$(ls -d "$STATE_DIR"/update-lock-* 2>/dev/null)" ""
-: >"$tmp/installs"; check "an old process does not install what is there" "$(updates 1)" 0
+: >"$tmp/installs"; : >"$tmp/linked"; check "an old process does not install what is there" "$(updates 1)" 0
+check "but points the link at it" "$(wc -l <"$tmp/linked" | tr -d ' ')" 1
 no_update; check "a failed install is tried again by the next one" "$(fails_first=1; updates 3)" 2
 sleep 0 & gone=$!; wait "$gone"
 no_update; mkdir "$STATE_DIR/update-lock-CLAUDE_CODE"; echo "$gone" >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; check "the lock of a killed install is taken over" "$(updates 1)" 1
 no_update; mkdir "$STATE_DIR/update-lock-CLAUDE_CODE"; echo $$ >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; touch -t 202001010000 "$STATE_DIR/update-lock-CLAUDE_CODE"; check "and that of one that hangs" "$(updates 1)" 1
+no_update; check "an install that hung leaves the lock of the one that took over" "$( (fails_first=9; updates 1 >/dev/null & until [[ -s $tmp/installs ]]; do sleep 0.05; done; echo 1 >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; wait); cat "$STATE_DIR/update-lock-CLAUDE_CODE/pid")" 1
 no_update; mkdir "$STATE_DIR/update-lock-CODEX"; echo $$ >"$STATE_DIR/update-lock-CODEX/pid"; check "another platform's install does not hold it" "$(updates 1)" 1
 no_update
 
