@@ -227,6 +227,11 @@ echo $old >"$STATE_DIR/listen-r1.pid"
 check "and does not keep the session from listening" "$(listen_as compact)" "wake for --once"
 kill $old 2>/dev/null; wait $old 2>/dev/null
 
+# A stream that broke before its first line lost what it was sent, so the next one asks for it again.
+printf '#!/bin/bash\necho "$*" >>"%s/watchargs"\n(( $(wc -l <"%s/watchargs") > 1 )) && printf "data: again\\n\\n"\n' "$tmp" "$tmp" >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
+check "a listener reconnects after a dead stream" "$(PATH="$tmp/fakebin:$PATH" SESSION=w1 RECONNECT_S=0; cmd_watch --once)" again
+check "and only then asks for what was lost" "$(grep -c X-Multiplayr-Start "$tmp/watchargs") $(tail -1 "$tmp/watchargs" | grep -c X-Multiplayr-Start)" "1 1"
+
 # Ending a listener ends its stream too. The curl left behind took the next wake and handed it to nobody.
 printf '#!/bin/sh\necho $$ >"%s/streampid"\nsleep 20\n:\n' "$tmp" >"$tmp/fakebin/curl" && chmod +x "$tmp/fakebin/curl"
 mkdir -p "$HOME/.config/multiplayr" "$HOME/.cache/multiplayr"; echo tok >"$HOME/.config/multiplayr/token"; rm -f "$tmp/streampid"

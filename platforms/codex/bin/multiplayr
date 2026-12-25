@@ -247,11 +247,14 @@ cmd_watch() {
       esac
     # exec, so that $! is curl itself: a curl left open after --once exits swallows the next wake.
     # The sh writes its parent's id, which is this process's and so curl's.
-    done < <(sh -c 'echo $PPID' >"$STATE_DIR/stream-$SESSION.pid"; exec curl -sN -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${started:+-H} ${started:+"X-Multiplayr-Start: $started"} "$SERVER/api/agent/watch")
+    # The server sends something every 25 seconds. A silent stream is a dead connection, which can take minutes to show as closed.
+    done < <(sh -c 'echo $PPID' >"$STATE_DIR/stream-$SESSION.pid"; exec curl -sN --speed-limit 1 --speed-time 60 -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${started:+-H} ${started:+"X-Multiplayr-Start: $started"} "$SERVER/api/agent/watch")
     [[ $status == 204 || $status == 4* ]] && exit 0
     sleep "$RECONNECT_S"
     # In a listener this loop is a child, and $$ is the listener: when it was killed by force, nobody takes the next wake.
     kill -0 $$ 2>/dev/null || exit 0
+    # It ends after its first line, so it has printed none, and what the server sent into the old stream was lost.
+    [[ $once == --once ]] && started=yes
   done
 }
 
