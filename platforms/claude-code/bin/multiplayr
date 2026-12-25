@@ -149,14 +149,24 @@ need_session() {
   [[ -n $SESSION ]] || die "no session id (set MULTIPLAYR_SESSION)"
 }
 
-# Revokes this machine's token on the server, when it has one.
+# Revokes the token in the given curl config on the server. False when the server did not confirm it.
 revoke_token() {
-  [[ -f $TOKEN_FILE ]] && curl -sS -m 10 -o /dev/null -X POST -K - <<<"$(auth_config)" "$SERVER/api/device/logout" 2>/dev/null
-  rm -f "$TOKEN_FILE"
+  local status
+  status=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -X POST -K - <<<"$1" "$SERVER/api/device/logout" 2>/dev/null)
+  [[ $status == 200 || $status == 401 ]]
+}
+
+cmd_logout() {
+  local old
+  [[ -f $TOKEN_FILE ]] || { echo "This machine is not signed in"; return; }
+  old=$(auth_config)
+  rm -f "$TOKEN_FILE" || die "cannot delete $TOKEN_FILE"
+  revoke_token "$old" || die "signed out on this machine, but the server did not answer. Sign the device out on your account page too: $SERVER/account"
+  echo "Signed out"
 }
 
 cmd_login() {
-  local start url poll status
+  local start url poll status out old=
   start=$(curl -sS -X POST -H 'content-type: application/json' -d "{\"name\":\"$(json_escape "$(hostname)")\"}" "$SERVER/api/device/start") || die "server unreachable"
   url=$(json_field url <<<"$start"); poll=$(json_field poll <<<"$start")
   [[ -n $poll ]] || die "$start"
@@ -166,7 +176,13 @@ cmd_login() {
     out=$(curl -sS -X POST -w '\n%{http_code}' -H 'content-type: application/json' -d "{\"poll\":\"$poll\"}" "$SERVER/api/device/poll") || continue
     status=${out##*$'\n'}
     case $status in
-      200) revoke_token; mkdir -p "$CONFIG_DIR"; (umask 077; printf '%s' "${out%$'\n'*}" >"$TOKEN_FILE"); echo "Signed in"; return ;;
+      200)
+        [[ -f $TOKEN_FILE ]] && old=$(auth_config)
+        mkdir -p "$CONFIG_DIR" && (umask 077; printf '%s' "${out%$'\n'*}" >"$TOKEN_FILE.new") && mv -f "$TOKEN_FILE.new" "$TOKEN_FILE" ||
+          die "cannot write $TOKEN_FILE. Sign the new device out on your account page: $SERVER/account"
+        [[ -z $old ]] || revoke_token "$old"
+        echo "Signed in"
+        return ;;
       410) echo "Link expired, run login again"; exit 1 ;;
     esac
   done
@@ -1026,7 +1042,7 @@ SESSION=$(followed "$SESSION")
 
 case ${1:-} in
   login) cmd_login ;;
-  logout) revoke_token; echo "Signed out" ;;
+  logout) cmd_logout ;;
   join) shift; cmd_join "$@" ;;
   default-name) default_name; echo ;;
   topic) shift; cmd_topic "$@" ;;

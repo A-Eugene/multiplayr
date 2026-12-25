@@ -448,6 +448,15 @@ no_update; check "an install that hung leaves the lock of the one that took over
 no_update; mkdir "$STATE_DIR/update-lock-CODEX"; echo $$ >"$STATE_DIR/update-lock-CODEX/pid"; check "another platform's install does not hold it" "$(updates 1)" 1
 no_update
 
+# Signing in and out says only what is true.
+sign() { (TOKEN_FILE="$tmp/sign/token" CONFIG_DIR="$tmp/sign" LOGIN_POLL_S=0; mv() { ${broken:+false} command mv "$@"; }
+  curl() { local config=; [[ $* == *"-K -"* ]] && config=$(cat); case "$*" in *start*) echo '{"url":"u","poll":"p"}' ;; *poll*) printf 'new\n200' ;; *logout*) echo "revokes $(grep -o 'Bearer [a-z]*' <<<"$config") with $(cat "$TOKEN_FILE" 2>/dev/null) in place" >>"$tmp/sign-log"; printf %s "$answer" ;; esac; }; "$1") 2>&1 | tail -1; }
+signed_in_as() { mkdir -p "$tmp/sign"; printf %s "$1" >"$tmp/sign/token"; : >"$tmp/sign-log"; }
+signed_in_as old; check "a new sign-in is in place before the old one ends" "$(answer=200 sign cmd_login) $(cat "$tmp/sign-log")" "Signed in revokes Bearer old with new in place"
+signed_in_as old; check "a sign-in that cannot be stored says so and keeps the old one" "$(broken=yes sign cmd_login | grep -c 'cannot write') $(cat "$tmp/sign/token") $(wc -l <"$tmp/sign-log" | tr -d ' ')" "1 old 0"
+signed_in_as old; check "a sign-out ends the token" "$(answer=200 sign cmd_logout) $(is test -f "$tmp/sign/token")" "Signed out no"
+signed_in_as old; check "without the server it points to the account page" "$(answer=000 sign cmd_logout | grep -c '/account') $(is test -f "$tmp/sign/token")" "1 no"
+
 # A text that the server counts as given: the next report names it when it never reached the agent.
 pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }
 once() { rm -f "$STATE_DIR"/pending-n1.* "$STATE_DIR/skills-n1"; touch "$STATE_DIR/joined-n1"; (curl() { cat >/dev/null; printf '%s\n' "$@" | grep -a -o 'report=.*' >"$tmp/asked"; printf "$body"; return "$code"; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"n1","tool_name":"Edit"}') >/dev/null 2>&1; }
