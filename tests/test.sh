@@ -324,6 +324,20 @@ check "an edit asks again when the server did not answer" "$(is test -f "$STATE_
 echo r9 >"$STATE_DIR/alias-r1"; (START_SESSION=r1; listen_as resume >/dev/null)
 check "a listener of a resumed starting id drops the older alias" "$(is test -f "$STATE_DIR/alias-r1")" no
 
+check_update() { :; }
+rm -f "$STATE_DIR/joined-t1" "$STATE_DIR/thinking-t1"; reply='news\n200'
+check "a session that lost its joined mark shows its notice" "$(state_out | grep -c news)" 1
+reply='not joined\n409'; state_out
+check "a session that joined nothing does not ask at each tool call" "$(is test -f "$STATE_DIR/joined-t1")$(( $(cat "$STATE_DIR/thinking-t1") > $(date +%s) + 500 ))" no1
+
+# A throttled hook ends before it reads the settings. The trace shows how far the script came.
+hook_run() { (unset CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID MULTIPLAYR_PLATFORM; printf '{"session_id":"f1","hook_event_name":"%s","tool_response":"%0200000d"}' "$1" 0 | bash -x "$PLUGIN_ROOT/../../core/multiplayr" state thinking 2>&1 | grep -c '^+ CONFIG_DIR='); }
+mkdir -p "$HOME/.cache/multiplayr"; date +%s >"$HOME/.cache/multiplayr/thinking-f1"; rm -f "$HOME/.config/multiplayr/token"
+check "a tool call right after a report costs almost nothing" "$(hook_run PostToolUse)" 0
+check "a prompt still runs the whole hook" "$(hook_run UserPromptSubmit)" 1
+echo 1 >"$HOME/.cache/multiplayr/thinking-f1"
+check "so does a tool call after REPORT_S" "$(hook_run PostToolUse)" 1
+
 for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 
 (( fails )) && { echo "$fails failed"; exit 1; }

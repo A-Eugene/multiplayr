@@ -2,6 +2,17 @@
 # multiplayr client: sign-in, joining topics, the wake stream and a stdio MCP proxy. Needs bash and curl.
 set -uo pipefail
 
+# Claude Code runs this after every tool call and waits for it, so a call within REPORT_S of the last report ends here, before anything slow. Only the input's start is read, because a tool's result can be megabytes.
+if [[ ${1:-} == state && ${2:-} == thinking && ${BASH_SOURCE[0]} == "$0" && ${MULTIPLAYR_PLATFORM:-CLAUDE_CODE} == CLAUDE_CODE && -z ${CODEX_THREAD_ID:-}${ANTIGRAVITY_CONVERSATION_ID:-} ]]; then
+  IFS= read -r -d '' -n 2000 HOOK_START
+  last=0 pattern='"session_id" *: *"([A-Za-z0-9_-]+)"'
+  if [[ $HOOK_START == *'"PostToolUse'* && $HOOK_START =~ $pattern ]] && read -r last 2>/dev/null <"$HOME/.cache/multiplayr/thinking-${BASH_REMATCH[1]}" &&
+     (( ${EPOCHSECONDS:-$(date +%s)} - last < ${MULTIPLAYR_REPORT_S:-10} )); then
+    cat >/dev/null
+    exit 0
+  fi
+fi
+
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/multiplayr"
 SERVER="${MULTIPLAYR_SERVER:-$(cat "$CONFIG_DIR/server" 2>/dev/null || echo https://multiplayr.aeugene.me)}"
 TOKEN_FILE="$CONFIG_DIR/token"
@@ -22,6 +33,7 @@ START_SESSION=$SESSION
 # Agents strip most variables from MCP servers, so state lives under HOME.
 STATE_DIR="$HOME/.cache/multiplayr"
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
+UNJOINED_WAIT_S=600
 HOST_CHECK_S=30
 LOGIN_POLL_S=3
 RECONNECT_S=10
@@ -158,6 +170,7 @@ cmd_join() {
     -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${MULTIPLAYR_MODEL:-}")\"}"
   [[ $PLATFORM == CODEX ]] && start_relay
   mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$SESSION"
+  rm -f "$STATE_DIR/thinking-$SESSION"
   printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"
   echo
   cat "$PLUGIN_ROOT/instructions.md"
@@ -404,7 +417,7 @@ hook_notes() {
 
 cmd_state() {
   local state=${1:?state} session mark input host ending=
-  input=$(cat)
+  input=${HOOK_START:-}$(cat)
   session=$(hook_field session_id "$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
@@ -458,6 +471,11 @@ cmd_state() {
   esac
   if [[ -n $send ]]; then
     out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
+    case ${out##*$'\n'} in
+      200|204) [[ -n $session ]] && touch "$STATE_DIR/joined-$SESSION" ;;
+      # Joined to no project: asks again in the next turn, or after 10 minutes. Joining asks at once.
+      409) rm -f "$STATE_DIR/joined-$SESSION"; [[ $state == thinking ]] && echo $(( $(date +%s) + UNJOINED_WAIT_S )) >"$mark" ;;
+    esac
     [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
   case $(hook_field hook_event_name "$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
