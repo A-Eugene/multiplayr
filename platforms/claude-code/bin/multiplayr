@@ -282,7 +282,8 @@ cmd_listen() {
   wait "$watch"
   trap - TERM HUP
   line=$(cat "$out"); rm -f "$out"
-  [[ -n $line ]] || return
+  # Refused, as right after a clear: without the file, an older id's listener still delivers.
+  [[ -n $line ]] || { [[ $(cat "$pidfile" 2>/dev/null) == $$ ]] && rm -f "$pidfile"; return; }
   newest_listener_running && return
   echo "$line" >&2
   exit 2
@@ -311,11 +312,12 @@ end_listener() {
   end_stream "$session"
 }
 
-# True in a listener whose agent a compact moved to a newer id while that id's listener runs, which gets the same wake.
+# True in a listener whose agent a compact moved to a newer id while that id has a listener, which gets the same wake.
 newest_listener_running() {
   local newest
   newest=$(followed "$START_SESSION")
-  [[ $newest != "$SESSION" ]] && kill -0 "$(cat "$STATE_DIR/listen-$newest.pid" 2>/dev/null)" 2>/dev/null
+  # The file, not its process: that listener may have delivered the same wake and ended a moment before.
+  [[ $newest != "$SESSION" && -f $STATE_DIR/listen-$newest.pid ]]
 }
 
 # Turn hooks: reports whether this session's agent is thinking or idle. A running turn is reported at most once every REPORT_S seconds, which is also how late a message can reach it.
@@ -379,7 +381,7 @@ hook_notes() {
 }
 
 cmd_state() {
-  local state=${1:?state} session mark input host
+  local state=${1:?state} session mark input host ending=
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
@@ -403,11 +405,11 @@ cmd_state() {
     echo '{}'
   fi
   [[ -n $SESSION && -f $TOKEN_FILE ]] || return 0
-  # First, because Claude Code gives the hooks of a closing session 1.5 seconds.
+  # Beside the report, because Claude Code gives the hooks of a closing session 1.5 seconds.
   # After a clear the conversation goes on under a new id, and the old id's listener still wakes it until the new one listens. A compact can have left a listener under the starting id.
   if [[ $PLATFORM == CLAUDE_CODE && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
-    end_listener
-    [[ -n $START_SESSION && $START_SESSION != "$SESSION" ]] && end_listener "$START_SESSION"
+    { end_listener; [[ -n $START_SESSION && $START_SESSION != "$SESSION" ]] && end_listener "$START_SESSION"; } &
+    ending=$!
   fi
   # A new turn: a mark that a slow report left after its listener stopped waiting would let the next listener through early.
   [[ $state == thinking ]] && { rm -f "$STATE_DIR/ended-$SESSION"; check_update; }
@@ -430,6 +432,7 @@ cmd_state() {
   fi
   case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
   [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
+  [[ -n $ending ]] && wait "$ending"
   return 0
 }
 
@@ -651,6 +654,8 @@ self_update() {
 # After Claude Code gives this running conversation a new id, records it under the starting id, which the shell keeps, and moves a compacted or cleared session's agent to it.
 follow_new_id() {
   local source=$1 previous
+  # This process runs its starting id, so an id that an earlier process moved to from there is not its own.
+  [[ $START_SESSION == "$SESSION" && $source =~ ^(startup|resume)$ ]] && rm -f "$STATE_DIR/alias-$START_SESSION"
   [[ -n $START_SESSION && -n $SESSION && $START_SESSION != "$SESSION" ]] || return 0
   case $source in compact|clear|resume) ;; *) return 0 ;; esac
   previous=$(followed "$START_SESSION")
