@@ -50,7 +50,8 @@ client_version() {
 
 die() { echo "multiplayr: $*" >&2; exit 1; }
 token() { cat "$TOKEN_FILE" 2>/dev/null || die "not signed in, run: multiplayr login"; }
-json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s//$'\r'/}; printf '%s' "${s//$'\n'/\\n}"; }
+# Text for a JSON string. JSON allows no control characters, which come with pasted terminal output.
+json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s//$'\n'/\\n}; printf '%s' "${s//[[:cntrl:]]/}"; }
 # The last string value of key $1 on each line, with its JSON escapes kept, so it can go straight back into JSON.
 json_field() { sed -nE "s/.*\"$1\" *: *\"((\\\\.|[^\"\\\\])*)\".*/\1/p"; }
 # Decodes the escapes in a JSON string's content.

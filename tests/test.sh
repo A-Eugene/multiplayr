@@ -303,6 +303,8 @@ check "a turn that ends on an API error listens again after its report" "$(stop_
 check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|\\" listen')" 2
 check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
 
+check "control characters are left out of JSON text" "$(json_escape "$(printf '\033[31mred\033[0m\ta\nb \342\211\245')")" '[31mred[0m\ta\nb ≥'
+
 for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 
 (( fails )) && { echo "$fails failed"; exit 1; }
