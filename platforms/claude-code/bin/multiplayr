@@ -40,6 +40,7 @@ SESSION_GONE_S=${MULTIPLAYR_SESSION_GONE_S:-45}
 WAKE_AFTER_S=4
 LOGIN_POLL_S=3
 RECONNECT_S=10
+MCP_BACK_S=${MULTIPLAYR_MCP_BACK_S:-10}
 SIGNED_OUT_S=60
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
 UPDATE_CHECK_MIN=10
@@ -733,6 +734,27 @@ cmd_mcp() {
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"multiplayr: %s"}}\n' "$id" "$message"
     fi
   done
+  report_gone
+}
+
+# Reports the end of a Claude Code session whose tool process lost its input. After a crash no hook does, and others would wait for a turn that is over.
+report_gone() {
+  local file gone="$STATE_DIR/gone-$START_SESSION.$$"
+  [[ $PLATFORM == CLAUDE_CODE && -n $START_SESSION ]] || return 0
+  mkdir -p "$STATE_DIR" && : >"$gone"
+  rm -f "$STATE_DIR/mcp-$START_SESSION.$$"
+  # A reconnect starts another tool process for the same session, and a second terminal has its own.
+  sleep "$MCP_BACK_S"
+  for file in "$STATE_DIR/mcp-$START_SESSION".*; do [[ -f $file ]] && runs "${file##*.}" 'multiplayr.* mcp' && { rm -f "$gone"; return 0; }; done
+  SESSION=$(followed "$START_SESSION")
+  # Resumed since, and its tool process is still starting.
+  [[ $STATE_DIR/root-$SESSION -nt $gone ]] && { rm -f "$gone"; return 0; }
+  rm -f "$gone"
+  [[ -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
+  end_listener
+  rm -f "$STATE_DIR/open-$SESSION"
+  curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" \
+    -d '{"state":"idle","isTurnEnd":false,"isSessionEnd":true}' "$SERVER/api/agent/state" 2>/dev/null
 }
 
 # Prints the pid of the agent process that started this one: the nearest ancestor that is not a shell.
