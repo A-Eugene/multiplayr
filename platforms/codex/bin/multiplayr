@@ -161,9 +161,29 @@ default_name() {
   printf '%s' "${title:-$(basename "$PWD")}" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-40 | sed -E 's/-+$//'
 }
 
+# Prints the answer of path $1, whose text the server then counts as given. Call text_shown once it was printed for the agent. Without that, the next report names it as lost, and the server gives it again. Only Claude Code's reports can show a text.
+fetch_once() {
+  local path=$1 report= failure
+  if [[ $PLATFORM == CLAUDE_CODE ]]; then
+    report="$$-$(date +%s)"
+    mkdir -p "$STATE_DIR" && echo $$ >"$STATE_DIR/pending-$SESSION.$report"
+    [[ $path == *\?* ]] && path+="&report=$report" || path+="?report=$report"
+  fi
+  curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER$path" 2>/dev/null
+  failure=$?
+  # Refused, or never connected: nothing was given.
+  case $failure in 6|7|22) [[ -n $report ]] && rm -f "$STATE_DIR/pending-$SESSION.$report" ;; esac
+  return $failure
+}
+text_shown() { rm -f "$STATE_DIR/pending-$SESSION.$$-"*; }
 # The project instructions this session was not given yet, when they fit in $1 characters. An older server has none.
-project_instructions() {
-  curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" "$SERVER/api/agent/instructions${1:+?max=$1}" 2>/dev/null
+project_instructions() { fetch_once "/api/agent/instructions${1:+?max=$1}"; }
+# Makes the server forget what an earlier context of this session was given. The mark stays until the server did, and each report tries again.
+forget_given() {
+  local status
+  [[ -f $STATE_DIR/forget-$SESSION ]] || return 0
+  status=$(curl -sS -m 3 -o /dev/null -w '%{http_code}' -X DELETE -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" "$SERVER/api/agent/skills" 2>/dev/null)
+  [[ $status == 000 || $status == 5* || -z $status ]] || rm -f "$STATE_DIR/forget-$SESSION"
 }
 
 cmd_join() {
@@ -174,12 +194,12 @@ cmd_join() {
     -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${MULTIPLAYR_MODEL:-}")\"}"
   [[ $PLATFORM == CODEX ]] && start_relay
   mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$SESSION"
-  rm -f "$STATE_DIR/thinking-$SESSION"
+  rm -f "$STATE_DIR/thinking-$SESSION" "$STATE_DIR/skills-$SESSION"
   printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"
   echo
   cat "$PLUGIN_ROOT/instructions.md"
   echo
-  project_instructions
+  project_instructions && text_shown
   return 0
 }
 
@@ -530,6 +550,7 @@ cmd_state() {
     Stop|StopFailure) [[ -f $STATE_DIR/replace-$SESSION ]] && { rm -f "$STATE_DIR/replace-$SESSION"; end_listener; } ;;
   esac
   if [[ -n $send ]]; then
+    [[ $state == thinking ]] && forget_given
     local file pid report= lost= failure lost_files=()
     if [[ $PLATFORM == CLAUDE_CODE ]]; then
       # A report whose process ended without printing its answer. The server gives that answer again.
@@ -585,9 +606,10 @@ cmd_pre_tool() {
   mark="$STATE_DIR/skills-$SESSION"
   [[ -f $mark ]] && return 0
   touch "$mark"
-  notes=$(curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/skills" 2>/dev/null) || { rm -f "$mark"; return 0; }
-  [[ -n $notes ]] || return 0
+  notes=$(fetch_once /api/agent/skills) || { rm -f "$mark"; return 0; }
+  [[ -n $notes ]] || { text_shown; return 0; }
   printf 'Multiplayr refused this first file edit of the session once, so you read this before you change files.\n\n%s\n\nThen make the edit again.\n' "$notes" >&2
+  text_shown
   exit 2
 }
 
@@ -808,7 +830,7 @@ cmd_session_start() {
   local root=${1:-$PLUGIN_ROOT}
   link_newest "$root"
   self_update "$root"
-  local input session source context=
+  local input session source context= has_instructions=
   input=$(cat)
   source=$(json_field source <<<"$input")
   session=$(hook_field session_id "$input")
@@ -833,21 +855,25 @@ cmd_session_start() {
     rm -f "$STATE_DIR/rules-$SESSION" "$STATE_DIR/rules-$SESSION".*
     if [[ -f $TOKEN_FILE ]]; then
       local status
+      # The status below can fail, and then the next report makes the server forget.
+      [[ $source == resume || ! -f $STATE_DIR/joined-$SESSION ]] || touch "$STATE_DIR/forget-$SESSION"
       # With the source, this call neither starts a turn nor confirms what a listener was sent.
       status=$(call_tool status '' "$source" 2>/dev/null)
       if [[ $status == "You are "* ]]; then
         touch "$STATE_DIR/joined-$SESSION"
         # Without the mark the session's first turn reports at once, and the answer carries instructions too long for this hook.
         rm -f "$STATE_DIR/skills-$SESSION" "$STATE_DIR/thinking-$SESSION"
-        [[ $source == resume ]] || curl -sS -m 3 -o /dev/null -X DELETE -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" "$SERVER/api/agent/skills" 2>/dev/null
+        [[ $source == resume ]] || touch "$STATE_DIR/forget-$SESSION"
+        forget_given
         local rules="$root/instructions.md"
         [[ -f $rules ]] || rules="$PLUGIN_ROOT/instructions.md"
         context="$(cat "$rules")"$'\n\n'"$status"
         # The resumed conversation still holds the footer instruction from before the restart.
         [[ $PLATFORM == CLAUDE_CODE && $source == resume && -n $updated_to ]] && ! newer "$updated_to" "$(plugin_version "$root")" && context+=$'\n\n'"$FOOTER_END"
         local room= instructions
-        [[ $PLATFORM == CLAUDE_CODE ]] && room=$(( ${#context} < HOOK_TEXT_MAX ? HOOK_TEXT_MAX - ${#context} : 0 ))
-        instructions=$(project_instructions "$room")
+        # Codex cuts at about 2,500 tokens, which is about as much.
+        [[ $PLATFORM != ANTIGRAVITY ]] && room=$(( ${#context} < HOOK_TEXT_MAX ? HOOK_TEXT_MAX - ${#context} : 0 ))
+        instructions=$(project_instructions "$room") && has_instructions=yes
         [[ -n $instructions ]] && context+=$'\n\n'"$instructions"
         [[ $PLATFORM == CODEX ]] && start_relay
       fi
@@ -862,6 +888,7 @@ cmd_session_start() {
   elif [[ -n $context ]]; then
     printf '%s\n' "$context"
   fi
+  [[ -z $has_instructions ]] || text_shown
 }
 
 # Sourced by the tests for its functions only.
