@@ -2,7 +2,7 @@
   "mcpServers": {
     "multiplayr": {
       "command": "${CLAUDE_PLUGIN_ROOT}/bin/multiplayr",
-      "args": ["mcp"]
+      "args": ["--platform=CLAUDE_CODE", "mcp"]
     }
   }
 }

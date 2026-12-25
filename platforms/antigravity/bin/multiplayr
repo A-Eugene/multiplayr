@@ -2,8 +2,11 @@
 # multiplayr client: sign-in, joining topics, the wake stream and a stdio MCP proxy. Needs bash and curl.
 set -uo pipefail
 
+# --platform=NAME as the first argument names the platform, for this run and the processes it starts. Windows hooks use it, since cmd.exe has no VAR=value prefix.
+if [[ ${1:-} == --platform=* ]]; then export MULTIPLAYR_PLATFORM=${1#--platform=}; shift; fi
+
 # Claude Code runs this after every tool call and waits for it, so a call within REPORT_S of the last report ends here, before anything slow. Only the input's start is read, because a tool's result can be megabytes.
-if [[ ${1:-} == state && ${2:-} == thinking && ${BASH_SOURCE[0]} == "$0" && ${MULTIPLAYR_PLATFORM:-CLAUDE_CODE} == CLAUDE_CODE && -z ${CODEX_THREAD_ID:-}${ANTIGRAVITY_CONVERSATION_ID:-} ]]; then
+if [[ ${1:-} == state && ${2:-} == thinking && ${BASH_SOURCE[0]} == "$0" && ( ${MULTIPLAYR_PLATFORM:-} == CLAUDE_CODE || -z ${MULTIPLAYR_PLATFORM:-}${CODEX_THREAD_ID:-}${ANTIGRAVITY_CONVERSATION_ID:-} ) ]]; then
   IFS= read -r -d '' -n 2000 HOOK_START
   last=0 pattern='"session_id" *: *"([A-Za-z0-9_-]+)"'
   if [[ $HOOK_START == *'"PostToolUse'* && $HOOK_START =~ $pattern ]] && read -r last 2>/dev/null <"$HOME/.cache/multiplayr/thinking-${BASH_REMATCH[1]}" &&
@@ -16,9 +19,6 @@ fi
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/multiplayr"
 SERVER="${MULTIPLAYR_SERVER:-$(cat "$CONFIG_DIR/server" 2>/dev/null || echo https://multiplayr.aeugene.me)}"
 TOKEN_FILE="$CONFIG_DIR/token"
-# --platform=NAME as the first argument names the platform, for this run and the processes it starts. Windows hooks use it, since cmd.exe has no VAR=value prefix.
-if [[ ${1:-} == --platform=* ]]; then export MULTIPLAYR_PLATFORM=${1#--platform=}; shift; fi
-# A nested agent inherits its parent's id variable, so the innermost platform's variable wins.
 if [[ -n ${CODEX_THREAD_ID:-} ]]; then DETECTED=CODEX
 elif [[ -n ${ANTIGRAVITY_CONVERSATION_ID:-} ]]; then DETECTED=ANTIGRAVITY
 else DETECTED=CLAUDE_CODE; fi
@@ -35,6 +35,7 @@ STATE_DIR="$HOME/.cache/multiplayr"
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
 UNJOINED_WAIT_S=600
 HOST_CHECK_S=30
+SESSION_GONE_S=${MULTIPLAYR_SESSION_GONE_S:-45}
 # In whole seconds as bash counts them, so at least 3 real ones.
 WAKE_AFTER_S=4
 LOGIN_POLL_S=3
@@ -107,7 +108,7 @@ api() {
       *) args+=("$1"); shift ;;
     esac
   done
-  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || { [[ $? == 26 ]] && die "cannot read the file"; die "server unreachable"; }
+  out=$(curl -sS ${API_MAX_S:+-m} ${API_MAX_S:+"$API_MAX_S"} -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || { [[ $? == 26 ]] && die "cannot read the file"; die "server unreachable"; }
   status=${out##*$'\n'}
   out=${out%$'\n'*}
   # A page comes from the proxy in front of the server.
@@ -123,7 +124,15 @@ followed() {
   printf '%s' "${s:-$1}"
 }
 
-need_session() { [[ -n $SESSION ]] || die "no session id (set MULTIPLAYR_SESSION)"; }
+# An agent started inside another one inherits its id variable, and nothing here tells which of the two runs this.
+need_session() {
+  local ids=
+  [[ -n ${CODEX_THREAD_ID:-} ]] && ids+=" CODEX"
+  [[ -n ${ANTIGRAVITY_CONVERSATION_ID:-} ]] && ids+=" ANTIGRAVITY"
+  [[ -n ${CLAUDE_CODE_SESSION_ID:-} ]] && ids+=" CLAUDE_CODE"
+  [[ $ids != *' '*' '* || -n ${MULTIPLAYR_PLATFORM:-}${MULTIPLAYR_SESSION:-} ]] || die "one agent runs inside another here. Put the one you are first, as in: multiplayr --platform=NAME status. NAME is one of:$ids"
+  [[ -n $SESSION ]] || die "no session id (set MULTIPLAYR_SESSION)"
+}
 
 # Revokes this machine's token on the server, when it has one.
 revoke_token() {
@@ -189,9 +198,11 @@ forget_given() {
 cmd_join() {
   need_session
   local project=${1:?usage: multiplayr join <project> [name]}
-  local name=${2:-${MULTIPLAYR_NAME:-$(default_name)}}
+  local name=${2:-${MULTIPLAYR_NAME:-$(default_name)}} is_given=false
+  [[ -n ${2:-} ]] && is_given=true
+  move_agent
   api POST /api/agent/join -H 'content-type: application/json' \
-    -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${MULTIPLAYR_MODEL:-}")\"}"
+    -d "{\"project\":\"$(json_escape "$project")\",\"name\":\"$(json_escape "$name")\",\"isNameGiven\":$is_given,\"platform\":\"$PLATFORM\",\"model\":\"$(json_escape "${MULTIPLAYR_MODEL:-}")\"}"
   [[ $PLATFORM == CODEX ]] && start_relay
   mkdir -p "$STATE_DIR" && touch "$STATE_DIR/joined-$SESSION"
   rm -f "$STATE_DIR/thinking-$SESSION" "$STATE_DIR/skills-$SESSION"
@@ -309,7 +320,7 @@ cmd_download() (
 # With --once it exits after the first line, which is how a background command wakes an agent that has no monitor.
 # An update event installs the announced version instead of printing a line.
 cmd_watch() {
-  local once=${1:-} started=${2:-} status event pidfile=
+  local once=${1:-} started=${2:-} status event pidfile= gone=
   need_session
   if [[ $once == --once ]]; then
     pidfile="$STATE_DIR/wait-$SESSION.pid"
@@ -320,6 +331,11 @@ cmd_watch() {
   while true; do
     status= event=
     while IFS= read -r line; do
+      # The server sends a comment line every 25 seconds. A new MCP process can take a moment to follow the old one.
+      if [[ $line == :* && -n ${IS_LISTENER:-} ]]; then
+        if session_alive; then gone=; else gone=${gone:-$SECONDS}; fi
+        [[ -n $gone ]] && (( SECONDS - gone >= SESSION_GONE_S )) && { kill "$!" 2>/dev/null; exit 0; }
+      fi
       case $line in
         event:*) event=${line#event: } ;;
         data:*) [[ $event == update ]] && { self_update "$PLUGIN_ROOT" "${line#data: }"; continue; }
@@ -341,6 +357,25 @@ cmd_watch() {
   done
 }
 
+# True while the session of a listener can still run. HOST is the agent process that started the listener. Git Bash cannot tell it, so there the session's MCP processes count, which end with it. Without any recorded one, as when MCP is off, nothing is known. There, turning MCP off in a running session looks the same as a closed one.
+session_alive() {
+  local file is_known=
+  if (( ${HOST:-0} > 1 )); then kill -0 "$HOST" 2>/dev/null; return; fi
+  for file in "$STATE_DIR/mcp-$START_SESSION".*; do
+    [[ -f $file ]] || continue
+    is_known=yes
+    runs "${file##*.}" 'multiplayr.* mcp' && return 0
+  done
+  [[ -z $is_known ]]
+}
+
+# Removes the marks of this session's MCP processes that ended.
+drop_ended_mcp() {
+  local file
+  for file in "$STATE_DIR/mcp-$START_SESSION".*; do [[ -f $file ]] && ! runs "${file##*.}" 'multiplayr.* mcp' && rm -f "$file"; done
+  return 0
+}
+
 # Waits until cmd_state, which the same Stop or StopFailure runs at the same time, has reported the turn's end, or 5 seconds. A report that comes after the stream opened acknowledges what the stream brought.
 await_turn_end() {
   local ended="$STATE_DIR/ended-$SESSION" until=$((SECONDS + 5))
@@ -350,7 +385,8 @@ await_turn_end() {
 
 # Claude Code wake: an asyncRewake hook, where exit code 2 starts a turn with stderr as its prompt. Exits silently in a session that has joined no project.
 cmd_listen() {
-  local input session line pidfile out watch started=
+  local input session line pidfile out watch started= HOST= IS_LISTENER=yes
+  ps -o pid= -p $$ >/dev/null 2>&1 && HOST=$(host_pid)
   input=$(cat)
   session=$(hook_field session_id "$input")
   [[ -n $session ]] && SESSION=$session
@@ -366,6 +402,7 @@ cmd_listen() {
     startup|resume)
       started=yes
       end_listener
+      drop_ended_mcp
       # Also in session-start, which runs beside this and can come too late for the first wake.
       [[ $START_SESSION == "$SESSION" ]] && rm -f "$STATE_DIR/alias-$SESSION" ;;
   esac
@@ -556,7 +593,7 @@ cmd_state() {
     Stop|StopFailure) [[ -f $STATE_DIR/replace-$SESSION ]] && { rm -f "$STATE_DIR/replace-$SESSION"; end_listener; } ;;
   esac
   if [[ -n $send ]]; then
-    [[ $state == thinking ]] && forget_given
+    [[ $state == thinking ]] && move_agent && forget_given
     local file pid report= lost= failure lost_files=()
     if [[ $PLATFORM == CLAUDE_CODE ]]; then
       # A report whose process ended without printing its answer. The server gives that answer again.
@@ -623,6 +660,10 @@ cmd_pre_tool() {
 cmd_mcp() {
   # This process keeps running its own version when an update arrives.
   local STARTED=$VERSION
+  if [[ $PLATFORM == CLAUDE_CODE && -n $START_SESSION ]]; then
+    drop_ended_mcp
+    mkdir -p "$STATE_DIR" && : >"$STATE_DIR/mcp-$START_SESSION.$$"
+  fi
   while IFS= read -r line; do
     local id reply session config
     local -a long=()
@@ -817,7 +858,7 @@ count_open() {
 
 # After Claude Code gives this running conversation a new id, records it under the starting id, which the shell keeps, and moves a compacted or cleared session's agent to it.
 follow_new_id() {
-  local source=$1 previous file
+  local source=$1 previous
   # This process runs its starting id, so an id that an earlier process moved to from there is not its own.
   [[ $START_SESSION == "$SESSION" && $source =~ ^(startup|resume)$ ]] && rm -f "$STATE_DIR/alias-$START_SESSION"
   [[ -n $START_SESSION && -n $SESSION && $START_SESSION != "$SESSION" ]] || return 0
@@ -825,9 +866,27 @@ follow_new_id() {
   previous=$(followed "$START_SESSION")
   mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/alias-$START_SESSION"
   [[ $source != resume && $previous != "$SESSION" ]] && { count_open "$previous" -1; count_open "$SESSION" 1; }
-  [[ $source != resume && $previous != "$SESSION" && -f $STATE_DIR/joined-$previous && -f $TOKEN_FILE ]] || return 0
-  [[ $( (api POST /api/agent/rebind -H 'content-type: application/json' -d "{\"from\":\"$(json_escape "$previous")\"}") 2>/dev/null) == moved ]] || return 0
-  mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
+  [[ $source != resume && $previous != "$SESSION" && -f $TOKEN_FILE ]] || return 0
+  # An earlier move that did not get through: the agent is still under the id before.
+  if [[ -f $STATE_DIR/move-$previous ]]; then mv -f "$STATE_DIR/move-$previous" "$STATE_DIR/move-$SESSION"
+  elif [[ -f $STATE_DIR/joined-$previous ]]; then echo "$previous $(cat "$STATE_DIR/open-$previous" 2>/dev/null || echo 0)" >"$STATE_DIR/move-$SESSION"
+  fi
+  move_agent
+}
+
+# Moves the agent from the id in this session's move mark, which also holds how many terminals ran that id, to this session. The mark stays while the server does not answer, which returns false, and each report tries again.
+move_agent() {
+  local mark="$STATE_DIR/move-$SESSION" previous terminals file out status
+  [[ -f $mark ]] && read -r previous terminals <"$mark" || return 0
+  # Another terminal resumed the conversation under its old id since, and keeps the agent.
+  (( $(cat "$STATE_DIR/open-$previous" 2>/dev/null || echo 0) <= terminals )) || { rm -f "$mark"; return 0; }
+  out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "{\"from\":\"$(json_escape "$previous")\"}")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/rebind" 2>/dev/null)
+  status=${out##*$'\n'}
+  [[ $status == 000 || $status == 401 || $status == 5* || -z $status ]] && return 1
+  rm -f "$mark"
+  # An answer that was lost can have moved it already.
+  [[ ${out%$'\n'*} == moved || ${out%$'\n'*} == "nothing to move" ]] || return 0
+  [[ -f $STATE_DIR/joined-$previous ]] && mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
   for file in "$STATE_DIR/pending-$previous".*; do [[ -f $file ]] && mv -f "$file" "$STATE_DIR/pending-$SESSION.${file##*.}"; done
   return 0
 }
@@ -862,11 +921,22 @@ cmd_session_start() {
     if [[ -f $TOKEN_FILE ]]; then
       local status
       # The status below can fail, and then the next report makes the server forget.
-      [[ $source == resume || ! -f $STATE_DIR/joined-$SESSION ]] || touch "$STATE_DIR/forget-$SESSION"
+      [[ $source == resume || ( ! -f $STATE_DIR/joined-$SESSION && ! -f $STATE_DIR/move-$SESSION ) ]] || touch "$STATE_DIR/forget-$SESSION"
       # With the source, this call neither starts a turn nor confirms what a listener was sent.
-      status=$(call_tool status '' "$source" 2>/dev/null)
-      if [[ $status == "You are "* ]]; then
-        touch "$STATE_DIR/joined-$SESSION"
+      local answered=yes refusal="$STATE_DIR/refusal-$SESSION"
+      status=$(API_MAX_S=8 call_tool status '' "$source" 2>"$refusal")
+      # The server came back between the move and this call.
+      if [[ $status != "You are "* && -f $STATE_DIR/move-$SESSION ]] && move_agent; then status=$(API_MAX_S=8 call_tool status '' "$source" 2>"$refusal"); fi
+      if [[ $status != "You are "* && ( -f $STATE_DIR/joined-$SESSION || -f $STATE_DIR/move-$SESSION ) ]]; then
+        case $status$(cat "$refusal" 2>/dev/null) in
+          # The session is no member, signed out or blocked.
+          *'not joined a project'*|*'multiplayr login'*|*'Multiplayr is blocked'*) ;;
+          *) answered= status="The Multiplayr server did not answer just now. Before your next Multiplayr step call status, which gives your name, task and topics." ;;
+        esac
+      fi
+      rm -f "$refusal"
+      if [[ -z $answered || $status == "You are "* ]]; then
+        [[ -z $answered ]] || touch "$STATE_DIR/joined-$SESSION"
         # Without the mark the session's first turn reports at once, and the answer carries instructions too long for this hook.
         rm -f "$STATE_DIR/skills-$SESSION" "$STATE_DIR/thinking-$SESSION"
         [[ $source == resume ]] || touch "$STATE_DIR/forget-$SESSION"

@@ -82,17 +82,17 @@ rm -rf "$tmp/.claude"
 
 # A compact gives the conversation a new id while the shell keeps the one it started with.
 STATE_DIR=$tmp/state TOKEN_FILE=$tmp/token; mkdir -p "$STATE_DIR"; echo tok >"$TOKEN_FILE"
-api() { echo "$SESSION<$*" >>"$tmp/rebinds"; echo moved; }
+curl() { local from; from=$(grep -o 'from[^,}]*' | tr -d '\\"'); [[ $* == *"-X POST"*/api/agent/rebind* ]] && echo "$SESSION<$from" >>"$tmp/rebinds"; printf 'moved\n200'; }
 check "an id with no newer one stays" "$(followed s1)" s1
 touch "$STATE_DIR/joined-s1"
 START_SESSION=s1 SESSION=s2 follow_new_id startup
 check "a fresh start records no new id" "$(followed s1)" s1
 START_SESSION=s1 SESSION=s2 follow_new_id compact
 check "a compact records the new id under the starting one" "$(followed s1)" s2
-check "a compact moves the agent from the old id" "$(cat "$tmp/rebinds")" "s2<POST /api/agent/rebind -H content-type: application/json -d {\"from\":\"s1\"}"
+check "a compact moves the agent from the old id" "$(cat "$tmp/rebinds")" "s2<from:s1"
 check "the joined mark follows the agent" "$(is test -f "$STATE_DIR/joined-s2")$(is test -f "$STATE_DIR/joined-s1")" yesno
 START_SESSION=s1 SESSION=s3 follow_new_id compact
-check "a second compact moves it from the previous new id" "$(tail -1 "$tmp/rebinds" | cut -d'<' -f1)$(grep -o 'from[^}]*' <<<"$(tail -1 "$tmp/rebinds")")" 's3from":"s2"'
+check "a second compact moves it from the previous new id" "$(tail -1 "$tmp/rebinds")" "s3<from:s2"
 check "the open terminal is counted under the newest id only" "$(cd "$STATE_DIR" && echo open-*)" open-s3
 START_SESSION=s1 SESSION=s9 follow_new_id resume
 check "a resume points the shell at the resumed id without moving the agent" "$(followed s1) $(wc -l <"$tmp/rebinds")" "s9 2"
@@ -108,7 +108,7 @@ listener s9 0 '' || true
 check "a refused listener leaves the older one to deliver" "$(is test -f "$STATE_DIR/listen-s9.pid") $(listener s1 0 wake)" "no wake"
 START_SESSION=s1 SESSION=s1 follow_new_id resume
 check "a process that resumes its starting id drops an earlier process's newer id" "$(followed s1)" s1
-unset -f api
+unset -f curl
 
 # A thinking report's answer names messages that arrived during the turn, and the hook hands it to the running turn.
 check_update() { :; }
@@ -331,7 +331,7 @@ check "a mark left by an earlier turn does not open it early" "$(stop_order 0)" 
 check "and the stream opens when that report fails" "$(stop_order 7)" "idle watch no"
 
 check "a turn that ends on an API error listens again after its report" "$(stop_order 0 StopFailure)" "idle watch no"
-check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|\\" listen')" 2
+check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|listen"')" 2
 check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
 check "StopFailure sends error and usage-limit message" "$(sent_body StopFailure '' '"error":"rate_limit","last_assistant_message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"')" '{"state":"idle","isTurnEnd":false,"error":"rate_limit","message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"}'
 check "StopFailure omits an oversized last_assistant_message" "$(sent_body StopFailure '' "\"error\":\"rate_limit\",\"last_assistant_message\":\"$(printf '%0520d' 0)\"")" '{"state":"idle","isTurnEnd":false,"error":"rate_limit"}'
@@ -356,6 +356,39 @@ sent_pause() { (api() { printf '%s\n' "$*"; }; SESSION=t1 cmd_pause "$1"); }
 check "pause and resume name the agent's new state" "$(sent_pause true | grep -c '/api/agent/pause .*{"paused":true}')$(sent_pause false | grep -c '{"paused":false}')" 11
 check "only the owner can run them as a command" "$(grep -l '^disable-model-invocation: true' "$PLUGIN_ROOT"/commands/{pause,resume}.md | wc -l | tr -d ' ')" 2
 
+# A clear or compact while the server restarts: the agent moves to the new id once the server answers again.
+moves() { (link_newest() { :; }; self_update() { :; }; check_update() { :; }; call_tool() { echo "multiplayr: server unreachable" >&2; return 1; }; curl() { local config; config=$(cat); case "$*" in *rebind*) echo "$config" | grep -o 'from[^,}]*' >>"$tmp/moves"; printf '%s' "$rebind" ;; *) printf '\n204' ;; esac; }; "$@"); }
+clear_to() { moves eval 'PLATFORM=CLAUDE_CODE START_SESSION=v1 SESSION=v1 cmd_session_start "$tmp" <<<"{\"session_id\":\"'"$1"'\",\"source\":\"clear\"}"'; }
+report_as() { rm -f "$STATE_DIR/thinking-$1"; moves eval 'PLATFORM=CLAUDE_CODE START_SESSION=v1 SESSION='"$1"' cmd_state thinking <<<"{\"session_id\":\"'"$1"'\",\"hook_event_name\":\"PostToolUse\"}"' >/dev/null; }
+again_from_v1() { rm -f "$STATE_DIR"/*-v[1-4]* "$tmp/moves"; touch "$STATE_DIR/joined-v1"; }
+echo t >"$tmp/token-v"; OLD_TOKEN_FILE=$TOKEN_FILE TOKEN_FILE="$tmp/token-v"
+again_from_v1; rebind=$'\n502'; out=$(clear_to v2)
+check "without an answer the session still gets its rules" "$(grep -c '^# Multiplayr' <<<"$out") $(grep -c 'call status' <<<"$out")" "1 1"
+check "and keeps the move for later" "$(is test -f "$STATE_DIR/move-v2")" yes
+rebind=$'moved\n200'; report_as v2; check "the next report moves the agent" "$(is test -f "$STATE_DIR/move-v2") $(is test -f "$STATE_DIR/joined-v2") $(is test -f "$STATE_DIR/joined-v1")" "no yes no"
+again_from_v1; check "a server that is back one request later gives the status at once" "$(moves eval 'move_calls=0; eval "$(declare -f move_agent | sed "1s/move_agent/really_move/")"; move_agent() { [[ -f $STATE_DIR/tried ]] || { : >"$STATE_DIR/tried"; return 1; }; really_move; }; call_tool() { [[ -f $STATE_DIR/joined-v2 ]] && echo "You are u/a." || { echo "this session has not joined a project" >&2; return 1; }; }; rebind=$'"'"'moved\n200'"'"'; PLATFORM=CLAUDE_CODE START_SESSION=v1 SESSION=v1 cmd_session_start "$tmp" <<<"{\"session_id\":\"v2\",\"source\":\"clear\"}"' | grep -c 'You are u/a')" 1; rm -f "$STATE_DIR/tried"
+again_from_v1; touch "$STATE_DIR/joined-v1"; check "a warning beside the status does not hide it" "$(moves eval 'call_tool() { echo "bash: warning: setlocale" >&2; echo "You are u/a."; }; PLATFORM=CLAUDE_CODE START_SESSION=v1 SESSION=v1 cmd_session_start "$tmp" <<<"{\"session_id\":\"v1\",\"source\":\"startup\"}"' | grep -c 'You are u/a')" 1
+again_from_v1; rebind=$'\n502'; clear_to v2 >/dev/null; clear_to v3 >/dev/null; : >"$tmp/moves"; rebind=$'moved\n200'; report_as v3
+check "after two clears it moves from the id that has the agent" "$(grep -c v1 "$tmp/moves") $(is test -f "$STATE_DIR/joined-v3")" "1 yes"
+again_from_v1; rebind=$'\n502'; clear_to v2 >/dev/null; echo 1 >"$STATE_DIR/open-v1"; : >"$tmp/moves"; rebind=$'moved\n200'; report_as v2
+check "a terminal that resumed the old id keeps the agent" "$(wc -l <"$tmp/moves" | tr -d ' ') $(is test -f "$STATE_DIR/joined-v1")" "0 yes"
+again_from_v1; echo 3 >"$STATE_DIR/open-v1"; rebind=$'moved\n200'; clear_to v2 >/dev/null; check "terminals that were killed do not stop a move" "$(is test -f "$STATE_DIR/joined-v2")" yes
+TOKEN_FILE=$OLD_TOKEN_FILE; rm -f "$STATE_DIR"/*-v[1-4]*
+
+# A listener ends some time after its session's process is gone.
+alive() { (START_SESSION=w1 HOST=$1; is session_alive); }
+check "without a recorded MCP process nothing is known" "$(alive '')" yes
+sleep 0 & gone=$!; wait "$gone"; : >"$STATE_DIR/mcp-w1.$gone"; check "one whose MCP process ended is gone" "$(alive '')" no
+(exec -a 'multiplayr mcp' sleep 30) & mcp=$!; sleep 0.3; : >"$STATE_DIR/mcp-w1.$mcp"; check "another terminal's MCP process keeps it" "$(alive '')" yes
+(START_SESSION=w1; drop_ended_mcp); check "only marks of ended ones are dropped" "$(ls "$STATE_DIR" | grep -c '^mcp-w1')" 1
+check "a known agent process decides alone" "$(alive "$gone")$(alive $$)" noyes
+kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/mcp-w1.*
+
+two_ids() { (export CLAUDE_CODE_SESSION_ID=c1 CODEX_THREAD_ID=x1; [[ -z $1 ]] || export MULTIPLAYR_PLATFORM=$1; bash -c 'source "$1"; api() { echo "$SESSION"; }; cmd_status' _ "$PLUGIN_ROOT/../../core/multiplayr" 2>&1); }
+check "of two agents in one shell the CLI asks which one it is" "$(two_ids '' | grep -c 'NAME is one of: CODEX CLAUDE_CODE')" 1
+check "and goes on once it is named" "$(two_ids CLAUDE_CODE | grep -c 'one of')" 0
+check "the Claude Code hooks and MCP server name their platform" "$(grep -c 'platform=CLAUDE_CODE' "$PLUGIN_ROOT/hooks/hooks.json") $(grep -c '"--platform=CLAUDE_CODE", "mcp"' "$PLUGIN_ROOT/.mcp.json")" "13 1"
+
 # A text that the server counts as given: the next report names it when it never reached the agent.
 pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }
 once() { rm -f "$STATE_DIR"/pending-n1.* "$STATE_DIR/skills-n1"; touch "$STATE_DIR/joined-n1"; (curl() { cat >/dev/null; printf '%s\n' "$@" | grep -a -o 'report=.*' >"$tmp/asked"; printf "$body"; return "$code"; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"n1","tool_name":"Edit"}') >/dev/null 2>&1; }
@@ -370,7 +403,7 @@ check "and leaves nothing to name as lost" "$(pending)" 0
 deleted=502; begin CLAUDE_CODE compact >/dev/null; check "a server that restarts is asked again" "$(is test -f "$STATE_DIR/forget-n1")" yes
 (curl() { cat >/dev/null; case "$*" in *DELETE*) printf 204 ;; *) printf '\n204' ;; esac; }; check_update() { :; }; rm -f "$STATE_DIR/thinking-n1"; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"n1","hook_event_name":"PostToolUse"}') >/dev/null
 check "with the next report" "$(is test -f "$STATE_DIR/forget-n1")" no
-answer= deleted=204; begin CLAUDE_CODE compact >/dev/null; check "also when the status failed" "$(is test -f "$STATE_DIR/forget-n1")" yes; rm -f "$STATE_DIR/forget-n1"
+answer= deleted=502; begin CLAUDE_CODE compact >/dev/null; check "also when the status failed" "$(is test -f "$STATE_DIR/forget-n1")" yes; rm -f "$STATE_DIR/forget-n1"
 begin CLAUDE_CODE resume >/dev/null; check "a resume forgets nothing" "$(is test -f "$STATE_DIR/forget-n1")" no
 answer="You are u/a."; begin CODEX startup >/dev/null 2>&1; check "Codex asks for what fits, without a report id" "$(grep -c 'max=[0-9]*$' "$tmp/asked")" 1
 
