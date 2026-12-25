@@ -555,7 +555,7 @@ cmd_state() {
     if [[ $PLATFORM == CLAUDE_CODE ]]; then
       # A report whose process ended without printing its answer. The server gives that answer again.
       for file in "$STATE_DIR/pending-$SESSION".*; do
-        [[ -f $file ]] && read -r pid <"$file" && ! runs "$pid" 'multiplayr.* state' && { lost+="${lost:+,}\"${file##*.}\""; lost_files+=("$file"); }
+        [[ -f $file ]] && read -r pid <"$file" && ! runs "$pid" 'multiplayr' && { lost+="${lost:+,}\"${file##*.}\""; lost_files+=("$file"); }
       done
       [[ -n $lost ]] && body="${body%\}},\"lost\":[$lost]}"
       if [[ $state == thinking ]]; then
