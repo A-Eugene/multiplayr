@@ -279,8 +279,8 @@ cmd_listen() {
   [[ -n $session ]] && SESSION=$session
   case $(hook_field hook_event_name "$input") in
     Stop|StopFailure)
-      # The agent has moved to the newer id by now. Its starting id's listener would take a wake that only it gets, and stay silent.
-      [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"
+      # Once the agent has moved to the newer id, its starting id's listener would take a wake that only it gets, and stay silent.
+      [[ ! -f $STATE_DIR/joined-$SESSION || -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"
       await_turn_end ;;
   esac
   pidfile="$STATE_DIR/listen-$SESSION.pid"
@@ -486,7 +486,7 @@ cmd_pre_tool() {
   mark="$STATE_DIR/skills-$SESSION"
   [[ -f $mark ]] && return 0
   touch "$mark"
-  notes=$(curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/skills" 2>/dev/null) || return 0
+  notes=$(curl -sS -m 3 -f -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/skills" 2>/dev/null) || { rm -f "$mark"; return 0; }
   [[ -n $notes ]] || return 0
   printf 'Multiplayr refused this first file edit of the session once, so you read this before you change files.\n\n%s\n\nThen make the edit again.\n' "$notes" >&2
   exit 2

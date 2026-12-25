@@ -233,7 +233,10 @@ bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen
 got=$(listen_as Stop); kept=$(is kill -0 $old 2>/dev/null); kill $old 2>/dev/null; wait $old 2>/dev/null
 check "a listener that may belong to a closed terminal is replaced once" "$got $kept $(is test -f "$STATE_DIR/replace-r1")" "wake for --once no no"
 bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r0.pid"
-(START_SESSION=r0 SESSION=r1; await_turn_end() { :; }; cmd_watch() { :; }; cmd_listen <<<'{"session_id":"r1","hook_event_name":"Stop"}')
+stop_r1() { (START_SESSION=r0 SESSION=r1; await_turn_end() { :; }; cmd_watch() { :; }; cmd_listen <<<'{"session_id":"r1","hook_event_name":"Stop"}'); }
+rm -f "$STATE_DIR/joined-r1"; stop_r1
+check "a turn's end keeps the starting id's listener when the agent did not move" "$(is kill -0 $old 2>/dev/null)" yes
+touch "$STATE_DIR/joined-r1"; stop_r1
 check "a turn's end ends the starting id's listener after the agent moved" "$(is kill -0 $old 2>/dev/null)" no
 kill $old 2>/dev/null; wait $old 2>/dev/null
 opened() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=o1 SESSION=o1 cmd_session_start "$tmp" <<<"{\"session_id\":\"o1\",\"source\":\"$1\"}") >/dev/null 2>&1; cat "$STATE_DIR/open-o1"; }
@@ -315,6 +318,11 @@ check "the hooks run after a failed tool call" "$(grep -A8 '"PostToolUseFailure"
 check "a dialog that opens a page waits for the owner too" "$(sent_body Notification elicitation_url_dialog)" '{"state":"idle","approval":"m"}'
 : >"$tmp/config"; touch "$STATE_DIR/thinking-t1"
 check "a notification that stops nothing is not reported" "$(sent_body Notification auth_success)$(is test -f "$STATE_DIR/thinking-t1")" yes
+
+rm -f "$STATE_DIR/skills-t1"; (curl() { cat >/dev/null; return 28; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"t1","tool_name":"Edit"}')
+check "an edit asks again when the server did not answer" "$(is test -f "$STATE_DIR/skills-t1")" no
+echo r9 >"$STATE_DIR/alias-r1"; (START_SESSION=r1; listen_as resume >/dev/null)
+check "a listener of a resumed starting id drops the older alias" "$(is test -f "$STATE_DIR/alias-r1")" no
 
 for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 
