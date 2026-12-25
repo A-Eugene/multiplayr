@@ -391,6 +391,8 @@ cmd_watch() {
     if [[ $status == 401 && -f $STATE_DIR/joined-$SESSION && ( -n ${IS_LISTENER:-} || $once != --once ) ]]; then
       # Signed out. The machine can sign in again while the session runs, and nothing else would open the stream then.
       [[ -z ${IS_LISTENER:-} ]] || session_alive || exit 0
+      # The server refuses the report that ends a turn meanwhile. A stream that is no reconnect clears the turn there.
+      started=
       sleep "$SIGNED_OUT_S"
     else
       [[ $status == 204 || $status == 4* ]] && exit 0

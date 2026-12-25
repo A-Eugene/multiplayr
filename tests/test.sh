@@ -460,9 +460,10 @@ signed_in_as old; check "without the server it points to the account page" "$(an
 
 # A session that runs on while its machine is signed out.
 signed_out_then() { local answers="$1"; shift; : >"$tmp/watches"; (IS_LISTENER=${2-yes} SIGNED_OUT_S=0 RECONNECT_S=0 HOST=$$ PLATFORM=CLAUDE_CODE SESSION=w9; exec() { "$@"; }; session_alive() { ${closed:+false}; }
-  curl() { cat >/dev/null; echo x >>"$tmp/watches"; local n; n=$(wc -l <"$tmp/watches" | tr -d ' '); (( n > $(wc -w <<<"$answers") )) && n=$(wc -w <<<"$answers"); n=$(cut -d' ' -f"$n" <<<"$answers"); [[ $n == 200 ]] && printf 'data: hello\n\n' || printf '\nstatus:%s\n' "$n"; }; cmd_watch $1); echo "tries $(wc -l <"$tmp/watches" | tr -d ' ')"; }
+  curl() { cat >/dev/null; echo x >>"$tmp/watches"; grep -o 'Start: [a-z]*' <<<"$*" | cut -d' ' -f2 >>"$tmp/watch-starts"; local n; n=$(wc -l <"$tmp/watches" | tr -d ' '); (( n > $(wc -w <<<"$answers") )) && n=$(wc -w <<<"$answers"); n=$(cut -d' ' -f"$n" <<<"$answers"); [[ $n == 200 ]] && printf 'data: hello\n\n' || printf '\nstatus:%s\n' "${n%e}"; }; cmd_watch $1); echo "tries $(wc -l <"$tmp/watches" | tr -d ' ')"; }
 touch "$STATE_DIR/joined-w9"
 check "a listener waits for the next sign-in" "$(signed_out_then '401 401 200' --once)" $'hello\ntries 3'
+check "whose stream counts as a new one" "$(signed_out_then '200e 401 200' --once >/dev/null; tail -1 "$tmp/watch-starts")" yes
 check "but not after its session has ended" "$(closed=yes signed_out_then '401 401 200' --once)" "tries 1"
 check "and a session of no project ends it" "$(signed_out_then '401 204 200' --once)" "tries 2"
 check "Antigravity's wait still returns" "$(signed_out_then '401 401 200' --once '')" "tries 1"
