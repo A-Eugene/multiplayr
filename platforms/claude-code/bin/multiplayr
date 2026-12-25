@@ -35,7 +35,8 @@ STATE_DIR="$HOME/.cache/multiplayr"
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
 UNJOINED_WAIT_S=600
 HOST_CHECK_S=30
-WAKE_AFTER_S=3
+# In whole seconds as bash counts them, so at least 3 real ones.
+WAKE_AFTER_S=4
 LOGIN_POLL_S=3
 RECONNECT_S=10
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
@@ -429,7 +430,7 @@ cmd_state() {
   # An interrupt ends the turn, so it must not start one.
   [[ $(hook_field hook_event_name "$input") == PostToolUseFailure && $(json_bool is_interrupt <<<"$input") == true ]] && return 0
   # Other notifications, such as a login, an answered dialog or a finished background agent, stop nothing.
-  case $(json_field notification_type <<<"$input") in ''|permission_prompt|elicitation_dialog|elicitation_url_dialog|idle_prompt) ;; *) return 0 ;; esac
+  case $(hook_field notification_type "$input") in ''|permission_prompt|elicitation_dialog|elicitation_url_dialog|idle_prompt) ;; *) return 0 ;; esac
   if [[ $PLATFORM == ANTIGRAVITY ]]; then
     if [[ -n $SESSION && $state == thinking ]]; then
       host=$(host_pid)
@@ -469,7 +470,7 @@ cmd_state() {
   # A permission prompt or a question dialog waits for the owner, who gets a push with its text.
   local event
   event=$(hook_field hook_event_name "$input")
-  case $(json_field notification_type <<<"$input") in
+  case $(hook_field notification_type "$input") in
     permission_prompt|elicitation_dialog|elicitation_url_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
     # Every other idle report but a Stop's comes from a session that stopped without the agent being done, or is closing.
     *)

@@ -242,7 +242,7 @@ kill $old 2>/dev/null; wait $old 2>/dev/null
 opened() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=o1 SESSION=o1 cmd_session_start "$tmp" <<<"{\"session_id\":\"o1\",\"source\":\"$1\"}") >/dev/null 2>&1; cat "$STATE_DIR/open-o1"; }
 check "each terminal that opens a session is counted, a compact is not" "$(opened startup) $(opened resume) $(opened compact)" "1 2 2"
 
-check "a listener wakes its session only after WAKE_AFTER_S" "$(SECONDS=0; sleep() { echo "slept $1"; }; listen_as Stop)" $'slept 3\nwake for --once'
+check "a listener wakes its session only after WAKE_AFTER_S" "$(SECONDS=0; sleep() { (( $1 >= 3 )) && echo slept; }; listen_as Stop)" $'slept\nwake for --once'
 check "and at once when it ran longer" "$(SECONDS=9; sleep() { echo "slept $1"; }; listen_as Stop)" 'wake for --once'
 
 # A stream that broke before its first line lost what it was sent, so the next one asks for it again.
@@ -321,6 +321,7 @@ check "and reports for its session, not for one its input names" "$(is test -f "
 check "an interrupted one starts no turn" "$(failed true)$(is test -f "$STATE_DIR/thinking-t1")" no
 check "the hooks run after a failed tool call" "$(grep -A8 '"PostToolUseFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -c 'state thinking')" 1
 
+check "a tool input with a notification type is still reported" "$(rm -f "$STATE_DIR/thinking-t1"; (curl() { cat >/dev/null; printf 'news\n200'; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"t1","hook_event_name":"PostToolUse","tool_input":{"notification_type":"email"}}') | grep -c news)" 1
 check "a dialog that opens a page waits for the owner too" "$(sent_body Notification elicitation_url_dialog)" '{"state":"idle","approval":"m"}'
 : >"$tmp/config"; touch "$STATE_DIR/thinking-t1"
 check "a notification that stops nothing is not reported" "$(sent_body Notification auth_success)$(is test -f "$STATE_DIR/thinking-t1")" yes
