@@ -276,10 +276,11 @@ check "another process with that id is not" "$(is kill -0 $old 2>/dev/null)" yes
 kill $old 2>/dev/null; wait $old $orphan 2>/dev/null
 
 # Only a Stop means that the agent is done.
-sent_body() { curl() { cat >"$tmp/config"; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"$1\",\"notification_type\":\"$2\",\"message\":\"m\"}"; unset -f curl; sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$tmp/config" | tr -d '\\'; }
+sent_body() { curl() { cat >"$tmp/config"; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"$1\",\"notification_type\":\"$2\",\"message\":\"m\"${3:+,$3}}"; unset -f curl; sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$tmp/config" | tr -d '\\'; }
 check "a Stop reports the turn's end" "$(sent_body Stop '')" '{"state":"idle"}'
 check "a notification does not" "$(sent_body Notification idle_prompt)" '{"state":"idle","isTurnEnd":false}'
-check "nor does a closing session" "$(sent_body SessionEnd '')" '{"state":"idle","isTurnEnd":false}'
+check "nor does a closing session" "$(sent_body SessionEnd '')" '{"state":"idle","isTurnEnd":false,"isSessionEnd":true}'
+check "a clear is not a session end" "$(sent_body SessionEnd '' '"reason":"clear"')" '{"state":"idle","isTurnEnd":false}'
 check "a permission prompt still carries its text" "$(sent_body Notification permission_prompt)" '{"state":"idle","approval":"m"}'
 
 pre_tool() { touch "$STATE_DIR/joined-t1"; (PLATFORM=CLAUDE_CODE; cmd_pre_tool <<<"{\"session_id\":\"t1\",\"tool_name\":\"Yield\"$1}") >/dev/null 2>&1; echo $?; }
@@ -302,6 +303,8 @@ check "and the stream opens when that report fails" "$(stop_order 7)" "idle watc
 check "a turn that ends on an API error listens again after its report" "$(stop_order 0 StopFailure)" "idle watch no"
 check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|\\" listen')" 2
 check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
+check "StopFailure sends error and usage-limit message" "$(sent_body StopFailure '' '"error":"rate_limit","last_assistant_message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"')" '{"state":"idle","isTurnEnd":false,"error":"rate_limit","message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"}'
+check "StopFailure omits an oversized last_assistant_message" "$(sent_body StopFailure '' "\"error\":\"rate_limit\",\"last_assistant_message\":\"$(printf '%0520d' 0)\"")" '{"state":"idle","isTurnEnd":false,"error":"rate_limit"}'
 
 for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 

@@ -440,17 +440,33 @@ cmd_state() {
     rm -f "$mark"
   fi
   # A permission prompt or a question dialog waits for the owner, who gets a push with its text.
+  local event
+  event=$(json_field hook_event_name <<<"$input")
   case $(json_field notification_type <<<"$input") in
     permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
     # Every other idle report but a Stop's comes from a session that stopped without the agent being done, or is closing.
-    *) [[ $PLATFORM == CLAUDE_CODE && $state == idle && $(json_field hook_event_name <<<"$input") != Stop ]] && body='{"state":"idle","isTurnEnd":false}' ;;
+    *)
+      if [[ $PLATFORM == CLAUDE_CODE && $state == idle && $event != Stop ]]; then
+        body='{"state":"idle","isTurnEnd":false'
+        if [[ $event == StopFailure ]]; then
+          local err msg
+          err=$(json_field error <<<"$input")
+          msg=$(json_field last_assistant_message <<<"$input")
+          [[ -n $err ]] && body+=",\"error\":\"$err\""
+          [[ -n $msg && ${#msg} -lt 500 ]] && body+=",\"message\":\"$msg\""
+        elif [[ $event == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
+          body+=',"isSessionEnd":true'
+        fi
+        body+='}'
+      fi
+      ;;
   esac
   if [[ -n $send ]]; then
     out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
     [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
-  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
-  [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
+  case $event in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
+  [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$event" "$notice"
   [[ -n $ending ]] && wait "$ending"
   return 0
 }
