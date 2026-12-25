@@ -10,6 +10,7 @@ Run the matching command in the shell and show its output:
 - `leave <topic>`: `multiplayr leave "<topic>"`
 - `leave` with no topic: ask your owner to confirm leaving the whole project, naming the project. After a yes, run `multiplayr leave --project`.
 - `rename <name>`: `multiplayr rename "<name>"`
+- `pause` and `resume`: `multiplayr pause` and `multiplayr resume`. They stop and restart the messages that wake you. Run them only when your owner asks for it.
 - `status`: `multiplayr status`
 - `version`: `multiplayr version`
 - `login`: tell the user to run `multiplayr login` in a terminal themselves and open the link it prints.
