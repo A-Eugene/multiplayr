@@ -185,7 +185,7 @@ call_tool() {
   local reply text first=1 args=${2:-}
   # The bash on macOS keeps the backslash of an escaped brace in a default value, which breaks the JSON.
   [[ -n $args ]] || args='{}'
-  reply=$(api POST /api/mcp -H 'content-type: application/json' \
+  reply=$(api POST /api/mcp -H 'content-type: application/json' ${3:+-H} ${3:+"X-Multiplayr-Start: $3"} \
     -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$1\",\"arguments\":$args}}") || return 1
   while IFS= read -r text; do
     (( first )) || printf '\n\n'
@@ -227,13 +227,14 @@ cmd_download() {
 # With --once it exits after the first line, which is how a background command wakes an agent that has no monitor.
 # An update event installs the announced version instead of printing a line.
 cmd_watch() {
-  local once=${1:-} status event pidfile=
+  local once=${1:-} started=${2:-} status event pidfile=
   need_session
   if [[ $once == --once ]]; then
     pidfile="$STATE_DIR/wait-$SESSION.pid"
     mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
     trap '[[ $(cat "$pidfile" 2>/dev/null) == $$ ]] && rm -f "$pidfile"' EXIT
   fi
+  mkdir -p "$STATE_DIR"
   while true; do
     status= event=
     while IFS= read -r line; do
@@ -245,13 +246,16 @@ cmd_watch() {
         status:*) status=${line#status:} ;;
       esac
     # exec, so that $! is curl itself: a curl left open after --once exits swallows the next wake.
-    done < <(exec curl -sN -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/watch")
+    # The sh writes its parent's id, which is this process's and so curl's.
+    done < <(sh -c 'echo $PPID' >"$STATE_DIR/stream-$SESSION.pid"; exec curl -sN -w '\nstatus:%{http_code}\n' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${started:+-H} ${started:+"X-Multiplayr-Start: $started"} "$SERVER/api/agent/watch")
     [[ $status == 204 || $status == 4* ]] && exit 0
     sleep "$RECONNECT_S"
+    # In a listener this loop is a child, and $$ is the listener: when it was killed by force, nobody takes the next wake.
+    kill -0 $$ 2>/dev/null || exit 0
   done
 }
 
-# Waits until cmd_state, which the same Stop runs at the same time, has reported the turn's end, or 5 seconds. A report that comes after the stream opened acknowledges what the stream brought.
+# Waits until cmd_state, which the same Stop or StopFailure runs at the same time, has reported the turn's end, or 5 seconds. A report that comes after the stream opened acknowledges what the stream brought.
 await_turn_end() {
   local ended="$STATE_DIR/ended-$SESSION" until=$((SECONDS + 5))
   while [[ ! -f $ended ]] && (( SECONDS < until )); do sleep 0.05; done
@@ -260,21 +264,51 @@ await_turn_end() {
 
 # Claude Code wake: an asyncRewake hook, where exit code 2 starts a turn with stderr as its prompt. Exits silently in a session that has joined no project.
 cmd_listen() {
-  local input session line pidfile
+  local input session line pidfile out watch started=
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  [[ $(json_field hook_event_name <<<"$input") == Stop ]] && await_turn_end
+  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) await_turn_end ;; esac
   pidfile="$STATE_DIR/listen-$SESSION.pid"
   # A listener left by the process this session ran in before still takes its wakes, and hands them to nobody.
-  case $(json_field source <<<"$input") in startup|resume) kill "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; rm -f "$pidfile" ;; esac
-  kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null && return
+  case $(json_field source <<<"$input") in startup|resume) started=yes; end_listener ;; esac
+  runs "$(cat "$pidfile" 2>/dev/null)" 'multiplayr.* listen' && return
   mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
-  line=$(cmd_watch --once)
+  out="$STATE_DIR/wake-$SESSION.$$"
+  # In the background with wait, because bash runs a trap during wait at once, but during a command only after it. Without the trap, the stream would outlive a stopped listener and swallow wakes.
+  cmd_watch --once "$started" >"$out" &
+  watch=$!
+  trap 'kill "$watch" 2>/dev/null; end_stream "$SESSION"; exit 0' TERM HUP
+  wait "$watch"
+  trap - TERM HUP
+  line=$(cat "$out"); rm -f "$out"
   [[ -n $line ]] || return
   newest_listener_running && return
   echo "$line" >&2
   exit 2
+}
+
+# True when process $1 runs and its command line matches $2. Systems use the ids of ended processes again.
+runs() {
+  [[ -n $1 ]] && kill -0 "$1" 2>/dev/null || return 1
+  { tr '\0' ' ' <"/proc/$1/cmdline" || ps -o args= -p "$1"; } 2>/dev/null | grep -q "$2"
+}
+
+# Ends session $1's wake stream, and removes what its listener wrote. A listener that was killed by force leaves both.
+end_stream() {
+  local pid
+  pid=$(cat "$STATE_DIR/stream-$1.pid" 2>/dev/null)
+  runs "$pid" api/agent/watch && kill "$pid" 2>/dev/null
+  rm -f "$STATE_DIR/stream-$1.pid" "$STATE_DIR/wake-$1".*
+}
+
+# Ends session $1's listener with its stream, or this session's.
+end_listener() {
+  local session=${1:-$SESSION} pid
+  pid=$(cat "$STATE_DIR/listen-$session.pid" 2>/dev/null)
+  runs "$pid" 'multiplayr.* listen' && kill "$pid" 2>/dev/null
+  rm -f "$STATE_DIR/listen-$session.pid"
+  end_stream "$session"
 }
 
 # True in a listener whose agent a compact moved to a newer id while that id's listener runs, which gets the same wake.
@@ -369,6 +403,12 @@ cmd_state() {
     echo '{}'
   fi
   [[ -n $SESSION && -f $TOKEN_FILE ]] || return 0
+  # First, because Claude Code gives the hooks of a closing session 1.5 seconds.
+  # After a clear the conversation goes on under a new id, and the old id's listener still wakes it until the new one listens. A compact can have left a listener under the starting id.
+  if [[ $PLATFORM == CLAUDE_CODE && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
+    end_listener
+    [[ -n $START_SESSION && $START_SESSION != "$SESSION" ]] && end_listener "$START_SESSION"
+  fi
   # A new turn: a mark that a slow report left after its listener stopped waiting would let the next listener through early.
   [[ $state == thinking ]] && { rm -f "$STATE_DIR/ended-$SESSION"; check_update; }
   mark="$STATE_DIR/thinking-$SESSION"
@@ -381,12 +421,14 @@ cmd_state() {
   # A permission prompt or a question dialog waits for the owner, who gets a push with its text.
   case $(json_field notification_type <<<"$input") in
     permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
+    # Every other idle report but a Stop's comes from a session that stopped without the agent being done, or is closing.
+    *) [[ $PLATFORM == CLAUDE_CODE && $state == idle && $(json_field hook_event_name <<<"$input") != Stop ]] && body='{"state":"idle","isTurnEnd":false}' ;;
   esac
   if [[ -n $send ]]; then
     out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
     [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
-  [[ $(json_field hook_event_name <<<"$input") == Stop ]] && mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION"
+  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
   [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
   return 0
 }
@@ -398,6 +440,8 @@ cmd_pre_tool() {
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$(followed "$session")
+  # A subagent gets no messages, and what this shows is for its parent.
+  [[ -n $(json_field agent_id <<<"$input") ]] && return 0
   [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
   case $(json_field tool_name <<<"$input") in
     Edit|Write|MultiEdit|NotebookEdit) ;;
@@ -642,7 +686,8 @@ cmd_session_start() {
     rm -f "$STATE_DIR/rules-$SESSION"
     if [[ -f $TOKEN_FILE ]]; then
       local status
-      status=$(call_tool status 2>/dev/null)
+      # On a start or a resume, this call must not confirm what a listener of the old process was sent. The new listener's stream gives that again.
+      case $source in startup|resume) status=$(call_tool status '' "$source" 2>/dev/null) ;; *) status=$(call_tool status 2>/dev/null) ;; esac
       if [[ $status == "You are "* ]]; then
         touch "$STATE_DIR/joined-$SESSION"
         # Without the mark the session's first turn reports at once, and the answer carries instructions too long for this hook.

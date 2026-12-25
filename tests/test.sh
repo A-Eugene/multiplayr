@@ -207,18 +207,54 @@ check "no connection stays open after a wake" "$(is kill -0 "$(cat "$tmp/curlpid
 
 # A listener that outlived its session's process must not keep the resumed session from listening.
 listen_as() { (SESSION=; cmd_watch() { echo "wake for $1"; }; cmd_listen <<<"{\"session_id\":\"r1\",\"source\":\"$1\"}") 2>&1; }
+printf 'sleep 20\n:\n' >"$tmp/multiplayr"
 for source in resume compact; do
-  sleep 30 & old=$!; echo $old >"$STATE_DIR/listen-r1.pid"
+  bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r1.pid"
   got=$(listen_as "$source"); kept=$(is kill -0 $old 2>/dev/null); kill $old 2>/dev/null; wait $old 2>/dev/null
   [[ $source == resume ]] && check "a resumed session replaces the old listener" "$got $kept" "wake for --once no" || check "a compacted session keeps its listener" "$got $kept" " yes"
 done
+
+sleep 20 & old=$!; echo $old >"$STATE_DIR/listen-r1.pid"
+got=$(listen_as resume); kept=$(is kill -0 $old 2>/dev/null)
+check "a process that took over an old listener's id is left alone" "$got $kept" "wake for --once yes"
+echo $old >"$STATE_DIR/listen-r1.pid"
+check "and does not keep the session from listening" "$(listen_as compact)" "wake for --once"
+kill $old 2>/dev/null; wait $old 2>/dev/null
+
+# Ending a listener ends its stream too. The curl left behind took the next wake and handed it to nobody.
+printf '#!/bin/sh\necho $$ >"%s/streampid"\nsleep 20\n:\n' "$tmp" >"$tmp/fakebin/curl" && chmod +x "$tmp/fakebin/curl"
+mkdir -p "$HOME/.config/multiplayr" "$HOME/.cache/multiplayr"; echo tok >"$HOME/.config/multiplayr/token"; rm -f "$tmp/streampid"
+PATH="$tmp/fakebin:$PATH" MULTIPLAYR_PLATFORM=CLAUDE_CODE "$PLUGIN_ROOT/../../core/multiplayr" listen <<<'{"session_id":"k1","source":"startup"}' &
+old=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [[ -s $tmp/streampid ]] && break; sleep 0.25; done
+check "a running listener holds a stream" "$(is kill -0 "$(cat "$tmp/streampid")" 2>/dev/null)" yes
+closed() { (PLATFORM=CLAUDE_CODE STATE_DIR="$HOME/.cache/multiplayr" START_SESSION=k1 SESSION=$2; curl() { cat >/dev/null; }; cmd_state idle <<<"{\"session_id\":\"$2\",\"hook_event_name\":\"SessionEnd\",\"reason\":\"$1\"}"); sleep 1; is kill -0 "$(cat "$tmp/streampid")" 2>/dev/null; }
+check "a clear keeps the stream" "$(closed clear k1)" yes
+check "closing the session ends it, also after a compact gave a new id" "$(closed other k2) $(is kill -0 $old 2>/dev/null)" "no no"
+kill -9 $old "$(cat "$tmp/streampid")" 2>/dev/null; wait $old 2>/dev/null
+bash -c 'exec sleep 20' api/agent/watch & old=$!
+bash -c 'sleep 20; :' x https://h/api/agent/watch & orphan=$!; sleep 0.3; echo $orphan >"$STATE_DIR/stream-k3.pid"; (SESSION=k3; end_listener); sleep 0.3
+check "a stream whose listener was killed by force is ended" "$(is kill -0 $orphan 2>/dev/null)" no
+echo $old >"$STATE_DIR/stream-k3.pid"; (SESSION=k3; end_listener); sleep 0.3
+check "another process with that id is not" "$(is kill -0 $old 2>/dev/null)" yes
+kill $old 2>/dev/null; wait $old $orphan 2>/dev/null
+
+# Only a Stop means that the agent is done.
+sent_body() { curl() { cat >"$tmp/config"; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"$1\",\"notification_type\":\"$2\",\"message\":\"m\"}"; unset -f curl; sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$tmp/config" | tr -d '\\'; }
+check "a Stop reports the turn's end" "$(sent_body Stop '')" '{"state":"idle"}'
+check "a notification does not" "$(sent_body Notification idle_prompt)" '{"state":"idle","isTurnEnd":false}'
+check "nor does a closing session" "$(sent_body SessionEnd '')" '{"state":"idle","isTurnEnd":false}'
+check "a permission prompt still carries its text" "$(sent_body Notification permission_prompt)" '{"state":"idle","approval":"m"}'
+
+pre_tool() { touch "$STATE_DIR/joined-t1"; (PLATFORM=CLAUDE_CODE; cmd_pre_tool <<<"{\"session_id\":\"t1\",\"tool_name\":\"Yield\"$1}") >/dev/null 2>&1; echo $?; }
+check "Yield is refused in the session, not in its subagents" "$(pre_tool '') $(pre_tool ',"agent_id":"a1"')" "2 0"
 
 # A Stop runs the turn's end report and the listener at once, and the report must reach the server first.
 stop_order() { (
   : >"$tmp/order"; rm -f "$STATE_DIR/listen-e1.pid"
   eval "curl() { cat >/dev/null; sleep 0.5; echo idle >>'$tmp/order'; return $1; }"
   cmd_watch() { echo watch >>"$tmp/order"; }
-  input='{"session_id":"e1","hook_event_name":"Stop"}'
+  input="{\"session_id\":\"e1\",\"hook_event_name\":\"${2:-Stop}\"}"
   cmd_listen <<<"$input" & PLATFORM=CLAUDE_CODE cmd_state idle <<<"$input"; wait $!
   tr '\n' ' ' <"$tmp/order"; is test -f "$STATE_DIR/ended-e1"
 ); }
@@ -226,6 +262,10 @@ check "the turn's end is reported before the stream opens" "$(stop_order 0)" "id
 touch "$STATE_DIR/ended-e1"; (curl() { cat >/dev/null; printf '\n204'; }; check_update() { :; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"e1","hook_event_name":"PostToolUse"}')
 check "a mark left by an earlier turn does not open it early" "$(stop_order 0)" "idle watch no"
 check "and the stream opens when that report fails" "$(stop_order 7)" "idle watch no"
+
+check "a turn that ends on an API error listens again after its report" "$(stop_order 0 StopFailure)" "idle watch no"
+check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|\\" listen')" 2
+check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
 
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"
