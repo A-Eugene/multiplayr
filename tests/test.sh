@@ -228,9 +228,20 @@ echo $old >"$STATE_DIR/listen-r1.pid"
 check "and does not keep the session from listening" "$(listen_as compact)" "wake for --once"
 kill $old 2>/dev/null; wait $old 2>/dev/null
 
+bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r1.pid"; touch "$STATE_DIR/replace-r1"
+got=$(listen_as Stop); kept=$(is kill -0 $old 2>/dev/null); kill $old 2>/dev/null; wait $old 2>/dev/null
+check "a listener that may belong to a closed terminal is replaced once" "$got $kept $(is test -f "$STATE_DIR/replace-r1")" "wake for --once no no"
+bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r0.pid"
+(START_SESSION=r0 SESSION=r1; await_turn_end() { :; }; cmd_watch() { :; }; cmd_listen <<<'{"session_id":"r1","hook_event_name":"Stop"}')
+check "a turn's end ends the starting id's listener after the agent moved" "$(is kill -0 $old 2>/dev/null)" no
+kill $old 2>/dev/null; wait $old 2>/dev/null
+opened() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=o1 SESSION=o1 cmd_session_start "$tmp" <<<"{\"session_id\":\"o1\",\"source\":\"$1\"}") >/dev/null 2>&1; cat "$STATE_DIR/open-o1"; }
+check "each terminal that opens a session is counted, a compact is not" "$(opened startup) $(opened resume) $(opened compact)" "1 2 2"
+
 # A stream that broke before its first line lost what it was sent, so the next one asks for it again.
 printf '#!/bin/bash\necho "$*" >>"%s/watchargs"\n(( $(wc -l <"%s/watchargs") > 1 )) && printf "data: again\\n\\n"\n' "$tmp" "$tmp" >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
 check "a listener reconnects after a dead stream" "$(PATH="$tmp/fakebin:$PATH" SESSION=w1 RECONNECT_S=0; cmd_watch --once)" again
+check "a silent stream is given up" "$(grep -c -e '--speed-time 60' "$tmp/watchargs")" 2
 check "and only then asks for what was lost" "$(grep -c X-Multiplayr-Start "$tmp/watchargs") $(tail -1 "$tmp/watchargs" | grep -c X-Multiplayr-Start)" "1 1"
 
 sleep 20 & old=$!; echo $old >"$STATE_DIR/relay-q1.pid"; echo $old >"$STATE_DIR/wait-q1.pid"; touch "$STATE_DIR/joined-q1"
@@ -250,6 +261,9 @@ closed() { (PLATFORM=CLAUDE_CODE STATE_DIR="$HOME/.cache/multiplayr" START_SESSI
 check "a clear keeps the stream" "$(closed clear k1)" yes
 echo 2 >"$HOME/.cache/multiplayr/open-k1"
 check "closing one of two terminals of a session keeps it" "$(closed other k1)" yes
+check "and has the other terminal's next listener replace it" "$(is test -f "$HOME/.cache/multiplayr/replace-k1")" yes
+echo 1 >"$STATE_DIR/open-k5"; (TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE cmd_state idle <<<'{"session_id":"k5","hook_event_name":"SessionEnd","reason":"other"}')
+check "a session that closes signed out is counted too" "$(is test -f "$STATE_DIR/open-k5")" no
 check "so does closing a terminal that moved from it to another session" "$(closed other k2)" yes
 rm "$HOME/.cache/multiplayr/open-k1"
 check "closing the session ends it, also after a compact gave a new id" "$(closed other k2) $(is kill -0 $old 2>/dev/null)" "no no"
@@ -288,6 +302,8 @@ check "and the stream opens when that report fails" "$(stop_order 7)" "idle watc
 check "a turn that ends on an API error listens again after its report" "$(stop_order 0 StopFailure)" "idle watch no"
 check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|\\" listen')" 2
 check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
+
+for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"

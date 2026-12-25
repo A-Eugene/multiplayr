@@ -271,10 +271,22 @@ cmd_listen() {
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) await_turn_end ;; esac
+  case $(json_field hook_event_name <<<"$input") in
+    Stop|StopFailure)
+      # The agent has moved to the newer id by now. Its starting id's listener would take a wake that only it gets, and stay silent.
+      [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"
+      await_turn_end ;;
+  esac
   pidfile="$STATE_DIR/listen-$SESSION.pid"
   # A listener left by the process this session ran in before still takes its wakes, and hands them to nobody.
-  case $(json_field source <<<"$input") in startup|resume) started=yes; end_listener ;; esac
+  case $(json_field source <<<"$input") in
+    startup|resume)
+      started=yes
+      end_listener
+      # Also in session-start, which runs beside this and can come too late for the first wake.
+      [[ $START_SESSION == "$SESSION" ]] && rm -f "$STATE_DIR/alias-$SESSION" ;;
+  esac
+  [[ -f $STATE_DIR/replace-$SESSION ]] && { rm -f "$STATE_DIR/replace-$SESSION"; end_listener; }
   runs "$(cat "$pidfile" 2>/dev/null)" 'multiplayr.* listen' && return
   mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
   out="$STATE_DIR/wake-$SESSION.$$"
@@ -407,16 +419,17 @@ cmd_state() {
     fi
     echo '{}'
   fi
-  [[ -n $SESSION && -f $TOKEN_FILE ]] || return 0
   # Beside the report, because Claude Code gives the hooks of a closing session 1.5 seconds.
   # After a clear the conversation goes on under a new id, and the old id's listener still wakes it until the new one listens. A compact can have left a listener under the starting id.
-  if [[ $PLATFORM == CLAUDE_CODE && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
-    # The listener belongs to the terminal that opened the session last, so it ends with the last open one.
+  if [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
+    # With another terminal still open, the listener can be that one's or this one's, and nothing tells which. It stays, and the other terminal's next turn end replaces it.
     count_open "$SESSION" -1
+    [[ -f $STATE_DIR/open-$SESSION ]] && touch "$STATE_DIR/replace-$SESSION"
     { [[ -f $STATE_DIR/open-$SESSION ]] || end_listener
       [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"; } &
     ending=$!
   fi
+  [[ -n $SESSION && -f $TOKEN_FILE ]] || { [[ -n $ending ]] && wait "$ending"; return 0; }
   # A new turn: a mark that a slow report left after its listener stopped waiting would let the next listener through early.
   [[ $state == thinking ]] && { rm -f "$STATE_DIR/ended-$SESSION"; check_update; }
   mark="$STATE_DIR/thinking-$SESSION"

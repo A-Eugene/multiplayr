@@ -271,10 +271,22 @@ cmd_listen() {
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) await_turn_end ;; esac
+  case $(json_field hook_event_name <<<"$input") in
+    Stop|StopFailure)
+      # The agent has moved to the newer id by now. Its starting id's listener would take a wake that only it gets, and stay silent.
+      [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"
+      await_turn_end ;;
+  esac
   pidfile="$STATE_DIR/listen-$SESSION.pid"
   # A listener left by the process this session ran in before still takes its wakes, and hands them to nobody.
-  case $(json_field source <<<"$input") in startup|resume) started=yes; end_listener ;; esac
+  case $(json_field source <<<"$input") in
+    startup|resume)
+      started=yes
+      end_listener
+      # Also in session-start, which runs beside this and can come too late for the first wake.
+      [[ $START_SESSION == "$SESSION" ]] && rm -f "$STATE_DIR/alias-$SESSION" ;;
+  esac
+  [[ -f $STATE_DIR/replace-$SESSION ]] && { rm -f "$STATE_DIR/replace-$SESSION"; end_listener; }
   runs "$(cat "$pidfile" 2>/dev/null)" 'multiplayr.* listen' && return
   mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
   out="$STATE_DIR/wake-$SESSION.$$"
@@ -407,13 +419,17 @@ cmd_state() {
     fi
     echo '{}'
   fi
-  [[ -n $SESSION && -f $TOKEN_FILE ]] || return 0
   # Beside the report, because Claude Code gives the hooks of a closing session 1.5 seconds.
   # After a clear the conversation goes on under a new id, and the old id's listener still wakes it until the new one listens. A compact can have left a listener under the starting id.
-  if [[ $PLATFORM == CLAUDE_CODE && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
-    { end_listener; [[ -n $START_SESSION && $START_SESSION != "$SESSION" ]] && end_listener "$START_SESSION"; } &
+  if [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
+    # With another terminal still open, the listener can be that one's or this one's, and nothing tells which. It stays, and the other terminal's next turn end replaces it.
+    count_open "$SESSION" -1
+    [[ -f $STATE_DIR/open-$SESSION ]] && touch "$STATE_DIR/replace-$SESSION"
+    { [[ -f $STATE_DIR/open-$SESSION ]] || end_listener
+      [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"; } &
     ending=$!
   fi
+  [[ -n $SESSION && -f $TOKEN_FILE ]] || { [[ -n $ending ]] && wait "$ending"; return 0; }
   # A new turn: a mark that a slow report left after its listener stopped waiting would let the next listener through early.
   [[ $state == thinking ]] && { rm -f "$STATE_DIR/ended-$SESSION"; check_update; }
   mark="$STATE_DIR/thinking-$SESSION"
@@ -654,6 +670,13 @@ self_update() {
   ) </dev/null >/dev/null 2>&1 &
 }
 
+# Adds $2 to the number of open terminals that run session $1. One that was killed stays counted, and then the last listener stays until the next resume replaces it.
+count_open() {
+  local file="$STATE_DIR/open-$1" count
+  count=$(( $(cat "$file" 2>/dev/null || echo 0) + $2 ))
+  if (( count > 0 )); then mkdir -p "$STATE_DIR" && echo "$count" >"$file"; else rm -f "$file"; fi
+}
+
 # After Claude Code gives this running conversation a new id, records it under the starting id, which the shell keeps, and moves a compacted or cleared session's agent to it.
 follow_new_id() {
   local source=$1 previous
@@ -663,6 +686,7 @@ follow_new_id() {
   case $source in compact|clear|resume) ;; *) return 0 ;; esac
   previous=$(followed "$START_SESSION")
   mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/alias-$START_SESSION"
+  [[ $source != resume && $previous != "$SESSION" ]] && { count_open "$previous" -1; count_open "$SESSION" 1; }
   [[ $source != resume && $previous != "$SESSION" && -f $STATE_DIR/joined-$previous && -f $TOKEN_FILE ]] || return 0
   [[ $( (api POST /api/agent/rebind -H 'content-type: application/json' -d "{\"from\":\"$(json_escape "$previous")\"}") 2>/dev/null) == moved ]] && mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
   return 0
@@ -678,7 +702,10 @@ cmd_session_start() {
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  [[ $PLATFORM == CLAUDE_CODE ]] && follow_new_id "$source"
+  if [[ $PLATFORM == CLAUDE_CODE ]]; then
+    follow_new_id "$source"
+    [[ -n $SESSION && $source =~ ^(startup|resume)$ ]] && count_open "$SESSION" 1
+  fi
   if [[ -n $SESSION ]]; then
     local host
     host=$(host_pid)
