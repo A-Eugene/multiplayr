@@ -30,11 +30,11 @@ eval "$real_api"
 
 TOKEN_FILE=$tmp/token
 printf 'tok123' >"$TOKEN_FILE"
-check "token goes in a curl config" "$(auth_config)" $'header = "Authorization: Bearer tok123"\nheader = "X-Multiplayr-Started: '"$(started_version)"'"'
+check "token goes in a curl config" "$(auth_config)" 'header = "Authorization: Bearer tok123"'
 # Windows curl cannot open the /dev/fd path that <(...) passes, so every call must send the config on stdin.
 curl() { [[ " $* " == *" -K - "* ]] && cat >"$tmp/config"; printf '{}\n200'; }
 api GET /x >/dev/null
-check "api sends the token on stdin" "$(cat "$tmp/config" 2>/dev/null)" $'header = "Authorization: Bearer tok123"\nheader = "X-Multiplayr-Started: '"$(started_version)"'"'
+check "api sends the token on stdin" "$(cat "$tmp/config" 2>/dev/null)" 'header = "Authorization: Bearer tok123"'
 # Windows rewrites curl's arguments in its own code page, so text must reach curl on stdin.
 curl() { cat >"$tmp/config"; printf '%s\n' "$*" >"$tmp/argv"; printf '{}\n200'; }
 SESSION=s call_tool post '{"body":"if hits \u2265 ≥1 → \"go\""}' >/dev/null
@@ -66,7 +66,7 @@ check "a newer Antigravity install does not take the link from Claude Code" "$(r
 rm -rf "$tmp/.claude"
 link_newest /nowhere
 check "without Claude Code the link goes to another install" "$(readlink "$HOME/.local/bin/multiplayr")" "$g/bin/multiplayr"
-check "Antigravity reports its own folder, not the link" "$(PLATFORM=ANTIGRAVITY VERSION=0.4.9 client_version)" 0.4.9
+check "Antigravity reports the installed version, not the link" "$(PLATFORM=ANTIGRAVITY VERSION=0.4.9 client_version)" 0.4.99
 
 # Git Bash on Windows without Developer Mode copies the file when asked for a symlink.
 w="$tmp/.claude/plugins/cache/multiplayr/multiplayr/0.4.30 it's/bin"
@@ -167,14 +167,14 @@ check "Claude Code gets it from its hook instead" "$(footer CLAUDE_CODE 9.9.7)" 
 printf '{ "version": "9.9.7" }' >"$tmp/.claude-plugin/plugin.json"
 start_quiet() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=$3 SESSION=$2 cmd_session_start "$1" <<<"{\"session_id\":\"$2\",\"source\":\"$4\"}"); }
 start_quiet "$tmp" v1 v1 startup
-check "a start records the version the session runs" "$(SESSION=v1 VERSION=9.9.9 started_version)" 9.9.7
+check "a start records the version the session runs" "$(SESSION=v1 VERSION=9.9.9 session_version)" 9.9.7
 printf '{ "version": "9.9.8" }' >"$tmp/.claude-plugin/plugin.json"
 start_quiet "$tmp" v1 v1 compact
-check "a compact after an update still counts as the old version" "$(SESSION=v1 VERSION=9.9.9 started_version)" 9.9.7
+check "a compact after an update still counts as the old version" "$(SESSION=v1 VERSION=9.9.9 session_version)" 9.9.7
 start_quiet "$tmp" v2 v1 clear
-check "a clear with a new id keeps the old version" "$(SESSION=v2 VERSION=9.9.9 started_version)" 9.9.7
+check "a clear with a new id keeps the old version" "$(SESSION=v2 VERSION=9.9.9 session_version)" 9.9.7
 start_quiet "$tmp" v1 v1 resume
-check "a restart counts as the new version" "$(SESSION=v1 VERSION=9.9.9 started_version)" 9.9.8
+check "a restart counts as the new version" "$(SESSION=v1 VERSION=9.9.9 session_version)" 9.9.8
 check "every request names it" "$(SESSION=v1 auth_config | sed -n 2p)" 'header = "X-Multiplayr-Started: 9.9.8"'
 check "a tool process names its own version after an update" "$(curl() { cat; }; VERSION=9.9.6 START_SESSION=v1 SESSION=v1 cmd_mcp <<<'{"id":1}' 2>&1 | grep -o 'Started: 9.9.[0-9]')" 'Started: 9.9.6'
 check "a tool call without arguments sends valid JSON" "$(api() { printf '%s' "${!#}" >"$tmp/call"; }; call_tool status >/dev/null; python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["params"]["arguments"])' "$tmp/call")" '{}'
@@ -204,6 +204,7 @@ check "--platform reaches child processes" "$(bash -c 'source "$1" --platform=CO
 
 # The wake stream installs an announced update and prints only the wake lines.
 mkdir -p "$tmp/fakebin"; printf '#!/bin/bash\nprintf "event: update\\ndata: 9.9.9\\n\\ndata: wake one\\n\\nstatus:204\\n"\n' >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
+real_self_update=$(declare -f self_update)
 self_update() { echo "$2" >"$tmp/announced"; }
 check "update event prints no wake line" "$(PATH="$tmp/fakebin:$PATH" SESSION=s cmd_watch)" "wake one"
 check "update event installs the announced version" "$(cat "$tmp/announced")" 9.9.9
@@ -332,7 +333,7 @@ check "a mark left by an earlier turn does not open it early" "$(stop_order 0)" 
 check "and the stream opens when that report fails" "$(stop_order 7)" "idle watch no"
 
 check "a turn that ends on an API error listens again after its report" "$(stop_order 0 StopFailure)" "idle watch no"
-check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|listen"')" 2
+check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|CODE listen')" 2
 check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
 check "StopFailure sends error and usage-limit message" "$(sent_body StopFailure '' '"error":"rate_limit","last_assistant_message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"')" '{"state":"idle","isTurnEnd":false,"error":"rate_limit","message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"}'
 check "StopFailure omits an oversized last_assistant_message" "$(sent_body StopFailure '' "\"error\":\"rate_limit\",\"last_assistant_message\":\"$(printf '%0520d' 0)\"")" '{"state":"idle","isTurnEnd":false,"error":"rate_limit"}'
@@ -401,6 +402,39 @@ again_from_u1; echo 9.0.0 >"$STATE_DIR/started-u1"; check "a join on the current
 rm -f "$STATE_DIR"/*-u1* "$STATE_DIR"/update-check*
 polls() { (self_update() { echo "$PLATFORM"; }; unset -f check_update; eval "$real_check_update"; for PLATFORM in CLAUDE_CODE CLAUDE_CODE ANTIGRAVITY; do check_update; done) | tr '\n' ' '; }
 check "each platform checks for updates on its own" "$(polls)" "CLAUDE_CODE ANTIGRAVITY "
+
+again_from_u1; check "without the folder and the record the start version is left out" "$(SESSION=u1 auth_config | grep -c Started)" 0
+mkdir -p "$tmp/new/.claude-plugin" "$tmp/old/.claude-plugin"; echo '{ "version": "9.0.0" }' >"$tmp/new/.claude-plugin/plugin.json"; echo '{ "version": "8.0.0" }' >"$tmp/old/.claude-plugin/plugin.json"
+again_from_u1; echo "$tmp/old" >"$STATE_DIR/root-u1"; check "without the record its folder tells it" "$(SESSION=u1 auth_config | grep -o 'Started.*')" 'Started: 8.0.0"'
+# The first stream after a restart opens before session-start has recorded the new version.
+stream_u1() { local root=$1 source=$2; shift 2; (cmd_watch() { auth_config | grep -o 'Started[^"]*' >"$tmp/stream-u1"; }; export CLAUDE_PLUGIN_ROOT=$root; PLATFORM=CLAUDE_CODE START_SESSION=u1 SESSION=u1; cmd_listen "$@" <<<"{\"session_id\":\"u1\",\"hook_event_name\":\"SessionStart\",\"source\":\"$source\"}"); cat "$tmp/stream-u1"; }
+again_from_u1; echo 8.0.0 >"$STATE_DIR/started-u1"
+check "a restart's stream has the version of the hook's folder" "$(stream_u1 '' resume "$tmp/new")" "Started: 9.0.0"
+check "also from older hooks, which name no folder" "$(stream_u1 "$tmp/new" resume)" "Started: 9.0.0"
+check "and without either it falls back to the record" "$(stream_u1 '' resume)" "Started: 8.0.0"
+check "a compact is no restart" "$(stream_u1 "$tmp/new" compact "$tmp/new")" "Started: 8.0.0"
+again_from_u1; echo t >"$tmp/token-u"
+check "a start in a blocked session says so" "$( (link_newest() { :; }; self_update() { :; }; follow_new_id() { :; }; call_tool() { echo 'Multiplayr is blocked in this session.'; return 1; }; TOKEN_FILE="$tmp/token-u" PLATFORM=CLAUDE_CODE START_SESSION=u1 SESSION=u1 cmd_session_start "$tmp" <<<'{"session_id":"u1","source":"resume"}') )" "Multiplayr is blocked in this session."
+check "Codex reports the installed version and the running one" "$( (installed_root() { echo "$tmp/new"; }; PLATFORM=CODEX VERSION=8.0.0 client_version; PLATFORM=CODEX STARTED=8.0.0 auth_config | grep -o 'Started[^"]*') | tr '\n' ' ')" "9.0.0Started: 8.0.0 "
+rm -f "$STATE_DIR"/*-u1*
+
+# Sessions of one machine that hear of a release at once.
+cache="$tmp/cc/plugins/cache/multiplayr/multiplayr"
+add_install() { mkdir -p "$cache/$1/bin" "$cache/$1/.claude-plugin"; echo "{ \"version\": \"$1\" }" >"$cache/$1/.claude-plugin/plugin.json"; printf '#!/bin/sh\n' >"$cache/$1/bin/multiplayr"; chmod +x "$cache/$1/bin/multiplayr"; }
+updates() { (unset -f self_update; eval "$real_self_update"; link_newest() { :; }; export CLAUDE_CONFIG_DIR="$tmp/cc"; UPDATE_WAIT_S=0.2 PLATFORM=CLAUDE_CODE
+  claude() { [[ $* == *"marketplace update"* ]] && return; echo x >>"$tmp/installs"; sleep 0.5; [[ $(wc -l <"$tmp/installs") -gt ${fails_first:-0} ]] && add_install 2.0.0; }
+  for i in $(seq "$1"); do self_update "$cache/1.0.0" 2.0.0; done; wait); wc -l <"$tmp/installs" | tr -d ' '; }
+no_update() { rm -rf "$cache/2.0.0" "$STATE_DIR"/update-lock-*; : >"$tmp/installs"; }
+add_install 1.0.0
+no_update; check "four sessions install a release once" "$(updates 4)" 1
+check "and leave no lock" "$(ls -d "$STATE_DIR"/update-lock-* 2>/dev/null)" ""
+: >"$tmp/installs"; check "an old process does not install what is there" "$(updates 1)" 0
+no_update; check "a failed install is tried again by the next one" "$(fails_first=1; updates 3)" 2
+sleep 0 & gone=$!; wait "$gone"
+no_update; mkdir "$STATE_DIR/update-lock-CLAUDE_CODE"; echo "$gone" >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; check "the lock of a killed install is taken over" "$(updates 1)" 1
+no_update; mkdir "$STATE_DIR/update-lock-CLAUDE_CODE"; echo $$ >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; touch -t 202001010000 "$STATE_DIR/update-lock-CLAUDE_CODE"; check "and that of one that hangs" "$(updates 1)" 1
+no_update; mkdir "$STATE_DIR/update-lock-CODEX"; echo $$ >"$STATE_DIR/update-lock-CODEX/pid"; check "another platform's install does not hold it" "$(updates 1)" 1
+no_update
 
 # A text that the server counts as given: the next report names it when it never reached the agent.
 pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }

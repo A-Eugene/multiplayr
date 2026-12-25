@@ -42,6 +42,7 @@ LOGIN_POLL_S=3
 RECONNECT_S=10
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
 UPDATE_CHECK_MIN=10
+UPDATE_WAIT_S=${MULTIPLAYR_UPDATE_WAIT_S:-5}
 # The version whose hooks.json the running code expects. Raise it whenever hooks.json changes, so sessions with older hooks are told to restart.
 HOOKS_VERSION=0.4.20
 # Claude Code hands an agent only the start of a hook's text over 10,000 characters.
@@ -57,9 +58,13 @@ newer() { [[ $1 != "${2:-0}" && $(printf '%s\n%s\n' "${2:-0}" "$1" | sort -V | t
 # The version this session's hooks run now. Claude Code hooks run the multiplayr link, which an update moves while this process keeps running. Codex and Antigravity hooks run their own plugin folder.
 client_version() {
   local target
-  [[ $PLATFORM == CLAUDE_CODE ]] || { printf '%s' "$VERSION"; return; }
-  target=$(linked_script)
-  target=$(plugin_version "${target%/bin/multiplayr}")
+  if [[ $PLATFORM == CLAUDE_CODE ]]; then
+    target=$(linked_script)
+    target=${target%/bin/multiplayr}
+  else
+    target=$(installed_root)
+  fi
+  target=$(plugin_version "$target")
   printf '%s' "${target:-$VERSION}"
 }
 
@@ -77,19 +82,18 @@ hook_field() {
 # Decodes the escapes in a JSON string's content.
 json_unescape() { local s=${1//\\\"/\"}; printf '%b' "${s//\\\//\/}"; }
 # Curl config lines with this device's token and the version the session started with, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
-auth_config() { printf 'header = "Authorization: Bearer %s"\nheader = "X-Multiplayr-Started: %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)" "${STARTED:-$(started_version)}"; }
+# The server checks the started version, because an installed update works only after a restart. Without that line it takes the session for one that is too old to report it.
+auth_config() {
+  local started=${STARTED:-$(session_version)}
+  printf 'header = "Authorization: Bearer %s"\n' "$(cat "$TOKEN_FILE" 2>/dev/null)"
+  [[ -z $started ]] || printf 'header = "X-Multiplayr-Started: %s"\n' "$started"
+}
 # The version this session started with, also when an update has removed that version's folder since. Nothing for a session started before 0.4.18.
 session_version() {
   local root
   cat "$STATE_DIR/started-$SESSION" 2>/dev/null && return
   root=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
   [[ -n $root ]] && plugin_version "$root"
-}
-# The version this session started with, which the server checks, because an installed update works only after a restart.
-started_version() {
-  local started
-  started=$(cat "$STATE_DIR/started-$SESSION" 2>/dev/null)
-  printf '%s' "${started:-$VERSION}"
 }
 # A curl config line that sets option $1 to text $2. Text goes this way, never as a curl argument, because Windows rewrites arguments in its own code page and loses characters such as an arrow or an at-least sign.
 config_text() {
@@ -395,7 +399,7 @@ await_turn_end() {
 
 # Claude Code wake: an asyncRewake hook, where exit code 2 starts a turn with stderr as its prompt. Exits silently in a session that has joined no project.
 cmd_listen() {
-  local input session line pidfile out watch started= HOST= IS_LISTENER=yes
+  local root=${1:-${CLAUDE_PLUGIN_ROOT:-}} STARTED= input session line pidfile out watch started= HOST= IS_LISTENER=yes
   ps -o pid= -p $$ >/dev/null 2>&1 && HOST=$(host_pid)
   input=$(cat)
   session=$(hook_field session_id "$input")
@@ -413,6 +417,8 @@ cmd_listen() {
       started=yes
       end_listener
       drop_ended_mcp
+      # Session-start runs beside this and records the version too late for the stream.
+      STARTED=$(plugin_version "$root")
       # Also in session-start, which runs beside this and can come too late for the first wake.
       [[ $START_SESSION == "$SESSION" ]] && rm -f "$STATE_DIR/alias-$SESSION" ;;
   esac
@@ -839,6 +845,29 @@ cmd_version() {
 }
 
 # SessionStart hook: puts this script on PATH, records the session id for the MCP server and, for a joined session, prints the rules and unread counts.
+# The version of the newest complete install, or of the given folder when there is none.
+installed_version() {
+  local root
+  root=$(installed_root)
+  [[ -x $root/bin/multiplayr ]] || root=$1
+  plugin_version "$root"
+}
+
+# Waits until no other session of this machine installs this platform's plugin, and keeps the others waiting. False after 20 minutes.
+lock_update() {
+  local lock="$STATE_DIR/update-lock-$PLATFORM" holder tries=0
+  mkdir -p "$STATE_DIR"
+  until mkdir "$lock" 2>/dev/null; do
+    holder=$(cat "$lock/pid" 2>/dev/null)
+    # An install that was killed, or that hangs.
+    if [[ -n $holder ]] && ! kill -0 "$holder" 2>/dev/null || [[ -n $(find "$lock" -prune -mmin +10 2>/dev/null) ]]; then rm -rf "$lock"; continue; fi
+    (( ++tries * UPDATE_WAIT_S > 1200 )) && return 1
+    sleep "$UPDATE_WAIT_S"
+  done
+  # The sh writes its parent's id, which is this background process's. $$ is the hook, which ends before the install.
+  sh -c 'echo $PPID' >"$lock/pid"
+}
+
 # Installs the published version, or the given one, in the background when it is newer than the plugin folder's, then moves the link. The new version loads in the next session.
 self_update() {
   local root=$1 announced=${2:-} manifest update
@@ -850,10 +879,13 @@ self_update() {
   esac
   (
     local installed latest
-    installed=$(json_field version <"$root/${manifest#*/}")
+    installed=$(installed_version "$root")
     latest=${announced:-$(curl -sS -m 5 "$RELEASE_URL/platforms/$manifest" 2>/dev/null | json_field version)}
     latest=${latest:-$installed}
-    newer "$latest" "$installed" && eval "$update" && link_newest "$root"
+    newer "$latest" "$installed" && lock_update || exit
+    trap 'rm -rf "$STATE_DIR/update-lock-$PLATFORM"' EXIT
+    # Another session may have installed it meanwhile.
+    newer "$latest" "$(installed_version "$root")" && eval "$update" && link_newest "$root"
   ) </dev/null >/dev/null 2>&1 &
 }
 
@@ -937,8 +969,9 @@ cmd_session_start() {
       if [[ $status != "You are "* && -f $STATE_DIR/move-$SESSION ]] && move_agent; then status=$(API_MAX_S=8 call_tool status '' "$source" 2>"$refusal"); fi
       if [[ $status != "You are "* && ( -f $STATE_DIR/joined-$SESSION || -f $STATE_DIR/move-$SESSION ) ]]; then
         case $status$(cat "$refusal" 2>/dev/null) in
-          # The session is no member, signed out or blocked.
-          *'not joined a project'*|*'multiplayr login'*|*'Multiplayr is blocked'*) ;;
+          *'Multiplayr is blocked'*) context="$status$(cat "$refusal" 2>/dev/null)" ;;
+          # The session is no member or signed out.
+          *'not joined a project'*|*'multiplayr login'*) ;;
           *) answered= status="The Multiplayr server did not answer just now. Before your next Multiplayr step call status, which gives your name, task and topics." ;;
         esac
       fi
@@ -996,7 +1029,7 @@ case ${1:-} in
   download) shift; cmd_download "$@" ;;
   watch) cmd_watch ;;
   wait) shift; cmd_watch --once ;;
-  listen) cmd_listen ;;
+  listen) shift; cmd_listen "$@" ;;
   state) shift; cmd_state "$@" ;;
   mcp) cmd_mcp ;;
   relay) cmd_relay ;;
