@@ -315,6 +315,7 @@ check "StopFailure omits an oversized last_assistant_message" "$(sent_body StopF
 
 check "control characters are left out of JSON text" "$(json_escape "$(printf '\033[31mred\033[0m\ta\nb \342\211\245')")" '[31mred[0m\ta\nb ≥'
 
+check_update() { :; }
 failed() { rm -f "$STATE_DIR/thinking-t1"; (curl() { cat >/dev/null; printf 'news\n200'; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"PostToolUseFailure\",\"tool_input\":{\"session_id\":\"other\"},\"is_interrupt\":$1}"); }
 check "a failed tool call brings messages" "$(failed false | grep -c '"PostToolUseFailure","additionalContext":"news"')" 1
 check "and reports for its session, not for one its input names" "$(is test -f "$STATE_DIR/thinking-t1")$(is test -f "$STATE_DIR/thinking-other")" yesno
@@ -336,6 +337,20 @@ rm -f "$STATE_DIR/joined-t1" "$STATE_DIR/thinking-t1"; reply='news\n200'
 check "a session that lost its joined mark shows its notice" "$(state_out | grep -c news)" 1
 reply='not joined\n409'; state_out
 check "a session that joined nothing does not ask at each tool call" "$(is test -f "$STATE_DIR/joined-t1")$(( $(cat "$STATE_DIR/thinking-t1") > $(date +%s) + 500 ))" no1
+
+# An answer that never arrived is named in the next report, so the server gives it again.
+report_as() { rm -f "$STATE_DIR/thinking-l1"; (eval "curl() { cat >\"\$tmp/config\"; printf 'news\\n200'; return $1; }"; PLATFORM=CLAUDE_CODE cmd_state "$2" <<<"{\"session_id\":\"l1\",\"hook_event_name\":\"$3\"}") | grep -c news; }
+lost_ids() { tr -d '\\' <"$tmp/config" | sed -n 's/.*"lost":\[\([^]]*\)\].*/\1/p'; }
+pending() { (cd "$STATE_DIR"; for f in pending-l1.*; do [[ -f $f ]] && echo "\"${f#*.}\""; done); }
+check "an answer cut off by the time limit is not shown" "$(report_as 28 thinking PostToolUse)" 0
+id=$(pending)
+check "the turn's end names it" "$(report_as 0 idle Stop >/dev/null; lost_ids)" "$id"
+check "once" "$(pending)$(report_as 0 thinking PostToolUse; lost_ids)" 1
+check "a report that never left is not named" "$(report_as 7 thinking PostToolUse)$(pending)" 0
+bash "$tmp/multiplayr" state & old=$!; sleep 0.3; echo $old >"$STATE_DIR/pending-l1.x-1"
+check "a report that still waits for its answer is not named" "$(report_as 0 idle Notification >/dev/null; lost_ids)" ''
+kill $old 2>/dev/null; wait $old 2>/dev/null
+check "one whose hook was killed is" "$(report_as 0 idle Notification >/dev/null; lost_ids)" '"x-1"'
 
 # A throttled hook ends before it reads the settings. The trace shows how far the script came.
 hook_run() { (unset CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID MULTIPLAYR_PLATFORM; printf '{"session_id":"f1","hook_event_name":"%s","tool_response":"%0200000d"}' "$1" 0 | bash -x "$PLUGIN_ROOT/../../core/multiplayr" state thinking 2>&1 | grep -c '^+ CONFIG_DIR='); }

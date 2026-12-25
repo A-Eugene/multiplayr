@@ -275,7 +275,7 @@ cmd_watch() {
     # In a listener this loop is a child, and $$ is the listener: when it was killed by force, nobody takes the next wake.
     kill -0 $$ 2>/dev/null || exit 0
     # It ends after its first line, so it has printed none, and what the server sent into the old stream was lost.
-    [[ $once == --once ]] && started=yes
+    [[ $once == --once ]] && started=reconnect
   done
 }
 
@@ -490,16 +490,37 @@ cmd_state() {
       ;;
   esac
   if [[ -n $send ]]; then
+    local file report= lost= failure lost_files=()
+    if [[ $PLATFORM == CLAUDE_CODE ]]; then
+      # A report whose process ended without printing its answer. The server gives that answer again.
+      for file in "$STATE_DIR/pending-$SESSION".*; do
+        [[ -f $file ]] && ! runs "$(cat "$file")" 'multiplayr.* state' && { lost+="${lost:+,}\"${file##*.}\""; lost_files+=("$file"); }
+      done
+      [[ -n $lost ]] && body="${body%\}},\"lost\":[$lost]}"
+      if [[ $state == thinking ]]; then
+        report="$$-$(date +%s)"
+        echo $$ >"$STATE_DIR/pending-$SESSION.$report"
+        body="${body%\}},\"report\":\"$report\"}"
+      fi
+    fi
     out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
+    failure=$?
+    # After a time limit or a cut connection, the server can have counted an answer as given that never came whole.
+    case $failure in
+      0) [[ -n $lost ]] && rm -f "${lost_files[@]}" ;;
+      6|7) ;;
+      *) report= ;;
+    esac
     case ${out##*$'\n'} in
       200|204) [[ -n $session ]] && touch "$STATE_DIR/joined-$SESSION" ;;
       # Joined to no project: asks again in the next turn, or after 10 minutes. Joining asks at once.
       409) rm -f "$STATE_DIR/joined-$SESSION"; [[ $state == thinking ]] && echo $(( $(date +%s) + UNJOINED_WAIT_S )) >"$mark" ;;
     esac
-    [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
+    [[ $failure == 0 && ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
   case $event in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
   [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$event" "$notice"
+  [[ -n ${report:-} ]] && rm -f "$STATE_DIR/pending-$SESSION.$report"
   [[ -n $ending ]] && wait "$ending"
   return 0
 }
