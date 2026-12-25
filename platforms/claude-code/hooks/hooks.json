@@ -29,6 +29,7 @@
     ],
     "PreToolUse": [
       {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit|Yield",
         "hooks": [
           {
             "type": "command",
@@ -38,6 +39,16 @@
       }
     ],
     "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state thinking"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
       {
         "hooks": [
           {

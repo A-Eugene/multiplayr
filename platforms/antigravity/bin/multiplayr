@@ -54,6 +54,11 @@ token() { cat "$TOKEN_FILE" 2>/dev/null || die "not signed in, run: multiplayr l
 json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\t'/\\t}; s=${s//$'\n'/\\n}; printf '%s' "${s//[[:cntrl:]]/}"; }
 # The last string value of key $1 on each line, with its JSON escapes kept, so it can go straight back into JSON.
 json_field() { sed -nE "s/.*\"$1\" *: *\"((\\\\.|[^\"\\\\])*)\".*/\1/p"; }
+# The first string value of key $1 in hook input $2, before the tool's own input, which can hold any key.
+hook_field() {
+  local head=${2:0:4000} pattern="\"$1\" *: *\"([^\"]*)\""
+  [[ ${head%%\"tool_input\"*} =~ $pattern ]] && printf '%s' "${BASH_REMATCH[1]}"
+}
 # Decodes the escapes in a JSON string's content.
 json_unescape() { local s=${1//\\\"/\"}; printf '%b' "${s//\\\//\/}"; }
 # Curl config lines with this device's token and the version the session started with, sent to curl -K - on stdin so the token stays out of the process list. Never pass it as <(auth_config): Windows curl cannot open /dev/fd paths.
@@ -270,9 +275,9 @@ await_turn_end() {
 cmd_listen() {
   local input session line pidfile out watch started=
   input=$(cat)
-  session=$(json_field session_id <<<"$input")
+  session=$(hook_field session_id "$input")
   [[ -n $session ]] && SESSION=$session
-  case $(json_field hook_event_name <<<"$input") in
+  case $(hook_field hook_event_name "$input") in
     Stop|StopFailure)
       # The agent has moved to the newer id by now. Its starting id's listener would take a wake that only it gets, and stay silent.
       [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"
@@ -374,7 +379,7 @@ hook_notes() {
   local event=$1 notice=${2:-} start rules context= message=
   [[ -f $STATE_DIR/joined-$SESSION ]] || return 0
   # Only these events put text in front of the agent. Rules given at another one, such as Stop, would count as given and be lost.
-  case $event in UserPromptSubmit|PostToolUse) ;; *) return 0 ;; esac
+  case $event in UserPromptSubmit|PostToolUse|PostToolUseFailure) ;; *) return 0 ;; esac
   start=$(cat "$STATE_DIR/root-$SESSION" 2>/dev/null)
   start=${start:+$(plugin_version "$start")}
   rules=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
@@ -400,11 +405,15 @@ hook_notes() {
 cmd_state() {
   local state=${1:?state} session mark input host ending=
   input=$(cat)
-  session=$(json_field session_id <<<"$input")
+  session=$(hook_field session_id "$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
   # A subagent shares its parent's session id, and would take the messages meant for the parent.
   [[ $PLATFORM == CLAUDE_CODE && -n $(json_field agent_id <<<"$input") ]] && return 0
+  # An interrupt ends the turn, so it must not start one.
+  [[ $(hook_field hook_event_name "$input") == PostToolUseFailure && $(json_bool is_interrupt <<<"$input") == true ]] && return 0
+  # Other notifications, such as a login, an answered dialog or a finished background agent, stop nothing.
+  case $(json_field notification_type <<<"$input") in ''|permission_prompt|elicitation_dialog|elicitation_url_dialog|idle_prompt) ;; *) return 0 ;; esac
   if [[ $PLATFORM == ANTIGRAVITY ]]; then
     if [[ -n $SESSION && $state == thinking ]]; then
       host=$(host_pid)
@@ -423,7 +432,7 @@ cmd_state() {
   fi
   # Beside the report, because Claude Code gives the hooks of a closing session 1.5 seconds.
   # After a clear the conversation goes on under a new id, and the old id's listener still wakes it until the new one listens. A compact can have left a listener under the starting id.
-  if [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && $(json_field hook_event_name <<<"$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
+  if [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && $(hook_field hook_event_name "$input") == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
     # With another terminal still open, the listener can be that one's or this one's, and nothing tells which. It stays, and the other terminal's next turn end replaces it.
     count_open "$SESSION" -1
     [[ -f $STATE_DIR/open-$SESSION ]] && touch "$STATE_DIR/replace-$SESSION"
@@ -443,16 +452,16 @@ cmd_state() {
   fi
   # A permission prompt or a question dialog waits for the owner, who gets a push with its text.
   case $(json_field notification_type <<<"$input") in
-    permission_prompt|elicitation_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
+    permission_prompt|elicitation_dialog|elicitation_url_dialog) body="{\"state\":\"$state\",\"approval\":\"$(json_field message <<<"$input")\"}" ;;
     # Every other idle report but a Stop's comes from a session that stopped without the agent being done, or is closing.
-    *) [[ $PLATFORM == CLAUDE_CODE && $state == idle && $(json_field hook_event_name <<<"$input") != Stop ]] && body='{"state":"idle","isTurnEnd":false}' ;;
+    *) [[ $PLATFORM == CLAUDE_CODE && $state == idle && $(hook_field hook_event_name "$input") != Stop ]] && body='{"state":"idle","isTurnEnd":false}' ;;
   esac
   if [[ -n $send ]]; then
     out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
     [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
-  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
-  [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
+  case $(hook_field hook_event_name "$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
+  [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(hook_field hook_event_name "$input")" "$notice"
   [[ -n $ending ]] && wait "$ending"
   return 0
 }
@@ -462,12 +471,12 @@ cmd_state() {
 cmd_pre_tool() {
   local input notes mark session
   input=$(cat)
-  session=$(json_field session_id <<<"$input")
+  session=$(hook_field session_id "$input")
   [[ -n $session ]] && SESSION=$(followed "$session")
   # A subagent gets no messages, and what this shows is for its parent.
   [[ -n $(json_field agent_id <<<"$input") ]] && return 0
   [[ $PLATFORM == CLAUDE_CODE && -n $SESSION && -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
-  case $(json_field tool_name <<<"$input") in
+  case $(hook_field tool_name "$input") in
     Edit|Write|MultiEdit|NotebookEdit) ;;
     Yield)
       printf 'Multiplayr refused Yield, because messages from the others cannot reach you while you wait in it. End your turn instead: your background work starts a new turn when it finishes, and so does a new message. Do not wait with sleep or another long foreground command. If you owe the topic an answer after this work, say so there first.\n' >&2
@@ -701,7 +710,7 @@ cmd_session_start() {
   local input session source context=
   input=$(cat)
   source=$(json_field source <<<"$input")
-  session=$(json_field session_id <<<"$input")
+  session=$(hook_field session_id "$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
   if [[ $PLATFORM == CLAUDE_CODE ]]; then

@@ -306,6 +306,16 @@ check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","i
 
 check "control characters are left out of JSON text" "$(json_escape "$(printf '\033[31mred\033[0m\ta\nb \342\211\245')")" '[31mred[0m\ta\nb ≥'
 
+failed() { rm -f "$STATE_DIR/thinking-t1"; (curl() { cat >/dev/null; printf 'news\n200'; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"PostToolUseFailure\",\"tool_input\":{\"session_id\":\"other\"},\"is_interrupt\":$1}"); }
+check "a failed tool call brings messages" "$(failed false | grep -c '"PostToolUseFailure","additionalContext":"news"')" 1
+check "and reports for its session, not for one its input names" "$(is test -f "$STATE_DIR/thinking-t1")$(is test -f "$STATE_DIR/thinking-other")" yesno
+check "an interrupted one starts no turn" "$(failed true)$(is test -f "$STATE_DIR/thinking-t1")" no
+check "the hooks run after a failed tool call" "$(grep -A8 '"PostToolUseFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -c 'state thinking')" 1
+
+check "a dialog that opens a page waits for the owner too" "$(sent_body Notification elicitation_url_dialog)" '{"state":"idle","approval":"m"}'
+: >"$tmp/config"; touch "$STATE_DIR/thinking-t1"
+check "a notification that stops nothing is not reported" "$(sent_body Notification auth_success)$(is test -f "$STATE_DIR/thinking-t1")" yes
+
 for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 
 (( fails )) && { echo "$fails failed"; exit 1; }
