@@ -223,6 +223,12 @@ cmd_rename() {
   api POST /api/agent/rename -H 'content-type: application/json' -d "{\"name\":\"$(json_escape "${1:?usage: multiplayr rename <name>}")\"}"
 }
 
+# Pauses ($1 true) or resumes ($1 false) all wakes of this session's agent. Only the owner asks for it.
+cmd_pause() {
+  need_session
+  api POST /api/agent/pause -H 'content-type: application/json' -d "{\"paused\":$1}"
+}
+
 # Calls one MCP tool and prints the text of every content item, separated by blank lines.
 call_tool() {
   local reply text first=1 args=${2:-}
@@ -904,6 +910,8 @@ case ${1:-} in
   topic) shift; cmd_topic "$@" ;;
   leave) shift; cmd_leave "$@" ;;
   rename) shift; cmd_rename "$@" ;;
+  pause) cmd_pause true ;;
+  resume) cmd_pause false ;;
   status) cmd_status ;;
   call) shift; need_session; args=${2:-}; [[ -n $args ]] || args='{}'; call_tool "${1:?usage: multiplayr call <tool> [json]}" "$args" ;;
   upload) shift; cmd_upload "$@" ;;
@@ -919,5 +927,5 @@ case ${1:-} in
   hook) [[ ${2:-} == PreToolUse ]] && cmd_pre_tool || cat >/dev/null ;;
   reload) cmd_reload ;;
   version) cmd_version ;;
-  *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file>... [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
+  *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | pause | resume | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file>... [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
 esac

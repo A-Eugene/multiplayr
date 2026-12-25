@@ -352,6 +352,10 @@ check "a notification that stops nothing is not reported" "$(sent_body Notificat
 
 rm -f "$STATE_DIR/skills-t1"; (curl() { cat >/dev/null; return 28; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"t1","tool_name":"Edit"}')
 check "an edit asks again when the server did not answer" "$(is test -f "$STATE_DIR/skills-t1")" no
+sent_pause() { (api() { printf '%s\n' "$*"; }; SESSION=t1 cmd_pause "$1"); }
+check "pause and resume name the agent's new state" "$(sent_pause true | grep -c '/api/agent/pause .*{"paused":true}')$(sent_pause false | grep -c '{"paused":false}')" 11
+check "only the owner can run them as a command" "$(grep -l '^disable-model-invocation: true' "$PLUGIN_ROOT"/commands/{pause,resume}.md | wc -l | tr -d ' ')" 2
+
 # A text that the server counts as given: the next report names it when it never reached the agent.
 pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }
 once() { rm -f "$STATE_DIR"/pending-n1.* "$STATE_DIR/skills-n1"; touch "$STATE_DIR/joined-n1"; (curl() { cat >/dev/null; printf '%s\n' "$@" | grep -a -o 'report=.*' >"$tmp/asked"; printf "$body"; return "$code"; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"n1","tool_name":"Edit"}') >/dev/null 2>&1; }
