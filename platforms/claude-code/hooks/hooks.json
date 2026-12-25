@@ -9,7 +9,7 @@
           },
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen \"${CLAUDE_PLUGIN_ROOT}\"",
             "async": true,
             "asyncRewake": true,
             "timeout": 31536000
@@ -87,7 +87,7 @@
           },
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen \"${CLAUDE_PLUGIN_ROOT}\"",
             "async": true,
             "asyncRewake": true,
             "timeout": 31536000
@@ -104,7 +104,7 @@
           },
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen \"${CLAUDE_PLUGIN_ROOT}\"",
             "async": true,
             "asyncRewake": true,
             "timeout": 31536000
