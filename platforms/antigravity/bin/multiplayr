@@ -228,7 +228,7 @@ cmd_upload() {
   # A last argument after a file that names no file is the text, unless it looks like a mistyped file name.
   last=${!#}
   if (( $# > 1 )) && [[ ! -f $last ]]; then
-    [[ $last == *[[:space:]]* || $last == *://* || ( $# == 2 && $last != *.[A-Za-z]* ) ]] || die "no file $last"
+    [[ $last == *[[:space:]]* || $last == *://* || $last == @* || ( $# == 2 && $last != *.[A-Za-z]* ) ]] || die "no file $last"
     text=$last
     set -- "${@:1:$#-1}"
   fi
@@ -242,6 +242,7 @@ cmd_upload() {
 # Uploads file $2 to topic $1 with text $3. In a subshell, whose exit removes the copy.
 upload_file() (
   topic=$1 file=$2 text=$3 name=${2##*/} copy=
+  [[ $file != -* ]] || file=./$file
   if command -v cygpath >/dev/null; then
     name=${name##*\\}
     # Windows curl opens no path with characters outside its code page, so such a file goes from a copy.
@@ -261,14 +262,20 @@ upload_file() (
 cmd_download() (
   usage='usage: multiplayr download <file id> <path>'
   id=${1:?$usage} dest=${2:?$usage}
+  [[ $dest != -* ]] || dest=./$dest
   token >/dev/null || exit 1
   [[ ! -d $dest ]] || die "$dest is a folder, give the path of a file"
   part=$(mktemp "$(dirname "$dest")/.multiplayr.XXXXXX") || die "cannot write to $(dirname "$dest")"
   trap 'rm -f "$part"' EXIT
   curl -sSf -K - <<<"$(auth_config)" "$SERVER/api/files/$id" >"$part" || die "download failed"
-  # mktemp lets only the owner read the file.
-  chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" "$part"
-  mv -f "$part" "$dest" || die "cannot write $dest"
+  # Writing into a file that exists keeps its mode, and a link to it.
+  if [[ -e $dest ]]; then
+    cat "$part" >"$dest" || die "cannot write $dest"
+  else
+    # mktemp lets only the owner read the file.
+    chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" "$part"
+    mv "$part" "$dest" || die "cannot write $dest"
+  fi
   echo "saved $dest"
 )
 
