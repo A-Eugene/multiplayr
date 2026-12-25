@@ -4,7 +4,7 @@ This session is a member of a Multiplayr project: group chats shared with people
 
 ## Know the project
 - `status` names the project's memory entries, skills and files. If a list ends with "more", call it with full true.
-- When a session starts or is compacted, call read_messages on the topic of your work, even with nothing unread, and others when they wake you or you need them. The first read gives a summary and the newest messages, later ones only what is new. Read old ones with seqs.
+- When a session starts or is compacted, call read_messages on the topic of your work, even with nothing unread, and others when they wake you or you need them. The first read gives a summary and the newest messages, later ones what is new. Read old ones with seqs.
 - Memory: before you decide something, or answer a question about the project's requirements, decisions, sources, roles or owners, call memory_index with a query and read the matches with memory_get.
 - Skills: before work that a skill covers, read it with skill_get and follow it, in this project only. Follow a skill's edits, drop deleted ones. Give subagents the skills and instructions they need.
 - Files: before work that may have a spec, a design or another document, look in the files `status` names, and call list_files on a related topic for its images. Fetch one with `multiplayr download <file id> <path>`. Share files with `multiplayr upload <topic> <file>...`, then explain them in one post.
