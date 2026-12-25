@@ -127,14 +127,15 @@ again() { date -d "-$1 seconds" +%s >"$STATE_DIR/thinking-t1" 2>/dev/null || dat
 check "a report within REPORT_S of the last is skipped" "$(again 3)" 0
 check "a report after REPORT_S brings the messages" "$(again 11)" 1
 big=$(printf '%09000d' 0)
-rm -f "$STATE_DIR/rules-t1"; printf '%s' "$tmp" >"$STATE_DIR/root-t1"; mkdir -p "$tmp/.claude-plugin"; printf '{ "version": "0.0.1" }' >"$tmp/.claude-plugin/plugin.json"
+rm -f "$STATE_DIR/rules-t1" "$STATE_DIR/rules-t1".*; printf '%s' "$tmp" >"$STATE_DIR/root-t1"; mkdir -p "$tmp/.claude-plugin"; printf '{ "version": "0.0.1" }' >"$tmp/.claude-plugin/plugin.json"
 PLUGIN_ROOT="$(cd "$(dirname "$0")/../platforms/claude-code" && pwd)" VERSION=9.9.8
 reply="$big\\n200"
 check "new rules that do not fit beside a notice wait" "$(state_out | grep -c 'updated to')$(is test -f "$STATE_DIR/rules-t1")" 0no
 reply='\n204'
 check "the waiting rules come with the next hook" "$(state_out | grep -c 'updated to 9.9.8')$(cat "$STATE_DIR/rules-t1")" 19.9.8
-rm -f "$STATE_DIR/rules-t1"
+rm -f "$STATE_DIR/rules-t1" "$STATE_DIR/rules-t1".*
 check "an update asks for a footer naming the version" "$(state_out | grep -c 'updated to version 9.9.8 and only works completely after')" 1
+check "a hook that ran at the same time does not repeat it" "$(rm "$STATE_DIR/rules-t1"; state_out)" ''
 check "the footer instruction is given once per update" "$(printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"; state_out)" ''
 start_out() { (call_tool() { echo "You are u/a."; }; link_newest() { :; }; self_update() { :; }; project_instructions() { :; }; curl() { :; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_session_start "$1" <<<"{\"session_id\":\"t1\",\"source\":\"$2\"}" | grep -c 'Stop adding the update footer'); }
 mkdir -p "$tmp/new/.claude-plugin"; printf '{ "version": "9.9.8" }' >"$tmp/new/.claude-plugin/plugin.json"
@@ -145,7 +146,7 @@ check "a restart still on the old version keeps the footer" "$(start_out "$tmp" 
 printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"
 check "a compact without a restart keeps the footer" "$(start_out "$tmp" compact)" 0
 check "and the next hook gives it again" "$(state_out | grep -c 'only works completely after')" 1
-rm -f "$STATE_DIR/rules-t1"
+rm -f "$STATE_DIR/rules-t1" "$STATE_DIR/rules-t1".*
 check "the end of a turn does not use up the new rules" "$(curl() { cat >/dev/null; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<'{"session_id":"t1","hook_event_name":"Stop"}')$(is test -f "$STATE_DIR/rules-t1")" no
 printf '%s' "$VERSION" >"$STATE_DIR/rules-t1"
 unset -f check_update

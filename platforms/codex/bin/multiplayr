@@ -382,7 +382,8 @@ hook_notes() {
   if newer "$VERSION" "$rules"; then
     context="Multiplayr updated to $VERSION. $(restart_footer "$VERSION")"$'\n\n'"Follow these rules from now on:"$'\n\n'"$(cat "$PLUGIN_ROOT/instructions.md")"
     # A notice is given only once, so rules that do not fit beside it wait for the next hook.
-    if (( ${#context} + ${#notice} > HOOK_TEXT_MAX )); then context=
+    # Of hooks that run at once, only the one that creates the claim gives them.
+    if (( ${#context} + ${#notice} > HOOK_TEXT_MAX )) || ! (set -C; : >"$STATE_DIR/rules-$SESSION.$VERSION") 2>/dev/null; then context=
     else printf '%s' "$VERSION" >"$STATE_DIR/rules-$SESSION"; fi
   fi
   [[ -n $notice ]] && context+="${context:+$'\n\n'}$notice"
@@ -719,7 +720,7 @@ cmd_session_start() {
     esac
     local updated_to
     updated_to=$(cat "$STATE_DIR/rules-$SESSION" 2>/dev/null)
-    rm -f "$STATE_DIR/rules-$SESSION"
+    rm -f "$STATE_DIR/rules-$SESSION" "$STATE_DIR/rules-$SESSION".*
     if [[ -f $TOKEN_FILE ]]; then
       local status
       # On a start or a resume, this call must not confirm what a listener of the old process was sent. The new listener's stream gives that again.
