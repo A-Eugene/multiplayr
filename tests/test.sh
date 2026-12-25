@@ -352,6 +352,24 @@ check "a notification that stops nothing is not reported" "$(sent_body Notificat
 
 rm -f "$STATE_DIR/skills-t1"; (curl() { cat >/dev/null; return 28; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"t1","tool_name":"Edit"}')
 check "an edit asks again when the server did not answer" "$(is test -f "$STATE_DIR/skills-t1")" no
+# A text that the server counts as given: the next report names it when it never reached the agent.
+pending() { ls "$STATE_DIR" | grep -c '^pending-n1\.'; }
+once() { rm -f "$STATE_DIR"/pending-n1.* "$STATE_DIR/skills-n1"; touch "$STATE_DIR/joined-n1"; (curl() { cat >/dev/null; printf '%s\n' "$@" | grep -a -o 'report=.*' >"$tmp/asked"; printf "$body"; return "$code"; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"n1","tool_name":"Edit"}') >/dev/null 2>&1; }
+code=0 body=rules once; check "a text that was shown is not lost" "$(pending) $(grep -c 'report=[0-9]*-[0-9]*$' "$tmp/asked")" "0 1"
+code=28 body= once; check "one that timed out is" "$(pending)" 1
+code=7 body= once; check "one that was never asked for is not" "$(pending)" 0
+code=22 body= once; check "nor one the server refused" "$(pending)" 0
+begin() { (start_relay() { :; }; link_newest() { :; }; self_update() { :; }; call_tool() { echo "$answer"; }; curl() { cat >/dev/null; case "$*" in *DELETE*) printf %s "$deleted" ;; *instructions*) printf '%s\n' "$@" | grep -a instructions >"$tmp/asked"; echo RULES ;; esac; }; PLATFORM=$1 SESSION=n1 cmd_session_start "$tmp" <<<"{\"session_id\":\"n1\",\"source\":\"$2\"}"); }
+answer="You are u/a." deleted=204
+check "a start makes the server forget" "$(begin CLAUDE_CODE compact | grep -c RULES)$(is test -f "$STATE_DIR/forget-n1")" 1no
+check "and leaves nothing to name as lost" "$(pending)" 0
+deleted=502; begin CLAUDE_CODE compact >/dev/null; check "a server that restarts is asked again" "$(is test -f "$STATE_DIR/forget-n1")" yes
+(curl() { cat >/dev/null; case "$*" in *DELETE*) printf 204 ;; *) printf '\n204' ;; esac; }; check_update() { :; }; rm -f "$STATE_DIR/thinking-n1"; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"n1","hook_event_name":"PostToolUse"}') >/dev/null
+check "with the next report" "$(is test -f "$STATE_DIR/forget-n1")" no
+answer= deleted=204; begin CLAUDE_CODE compact >/dev/null; check "also when the status failed" "$(is test -f "$STATE_DIR/forget-n1")" yes; rm -f "$STATE_DIR/forget-n1"
+begin CLAUDE_CODE resume >/dev/null; check "a resume forgets nothing" "$(is test -f "$STATE_DIR/forget-n1")" no
+answer="You are u/a."; begin CODEX startup >/dev/null 2>&1; check "Codex asks for what fits, without a report id" "$(grep -c 'max=[0-9]*$' "$tmp/asked")" 1
+
 echo r9 >"$STATE_DIR/alias-r1"; (START_SESSION=r1; listen_as resume >/dev/null)
 check "a listener of a resumed starting id drops the older alias" "$(is test -f "$STATE_DIR/alias-r1")" no
 
