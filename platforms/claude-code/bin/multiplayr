@@ -108,7 +108,7 @@ api() {
       *) args+=("$1"); shift ;;
     esac
   done
-  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || { [[ $? == 26 ]] && die "cannot read the file"; die "server unreachable"; }
+  out=$(curl -sS ${API_MAX_S:+-m} ${API_MAX_S:+"$API_MAX_S"} -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || { [[ $? == 26 ]] && die "cannot read the file"; die "server unreachable"; }
   status=${out##*$'\n'}
   out=${out%$'\n'*}
   # A page comes from the proxy in front of the server.
@@ -357,7 +357,7 @@ cmd_watch() {
   done
 }
 
-# True while the session of a listener can still run. HOST is the agent process that started the listener. Git Bash cannot tell it, so there the session's MCP processes count, which end with it. Without any recorded one, as when MCP is off, nothing is known.
+# True while the session of a listener can still run. HOST is the agent process that started the listener. Git Bash cannot tell it, so there the session's MCP processes count, which end with it. Without any recorded one, as when MCP is off, nothing is known. There, turning MCP off in a running session looks the same as a closed one.
 session_alive() {
   local file is_known=
   if (( ${HOST:-0} > 1 )); then kill -0 "$HOST" 2>/dev/null; return; fi
@@ -593,7 +593,7 @@ cmd_state() {
     Stop|StopFailure) [[ -f $STATE_DIR/replace-$SESSION ]] && { rm -f "$STATE_DIR/replace-$SESSION"; end_listener; } ;;
   esac
   if [[ -n $send ]]; then
-    [[ $state == thinking ]] && { move_agent; forget_given; }
+    [[ $state == thinking ]] && move_agent && forget_given
     local file pid report= lost= failure lost_files=()
     if [[ $PLATFORM == CLAUDE_CODE ]]; then
       # A report whose process ended without printing its answer. The server gives that answer again.
@@ -874,7 +874,7 @@ follow_new_id() {
   move_agent
 }
 
-# Moves the agent from the id in this session's move mark, which also holds how many terminals ran that id, to this session. The mark stays while the server does not answer, and each report tries again.
+# Moves the agent from the id in this session's move mark, which also holds how many terminals ran that id, to this session. The mark stays while the server does not answer, which returns false, and each report tries again.
 move_agent() {
   local mark="$STATE_DIR/move-$SESSION" previous terminals file out status
   [[ -f $mark ]] && read -r previous terminals <"$mark" || return 0
@@ -882,7 +882,7 @@ move_agent() {
   (( $(cat "$STATE_DIR/open-$previous" 2>/dev/null || echo 0) <= terminals )) || { rm -f "$mark"; return 0; }
   out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "{\"from\":\"$(json_escape "$previous")\"}")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/rebind" 2>/dev/null)
   status=${out##*$'\n'}
-  [[ $status == 000 || $status == 401 || $status == 5* || -z $status ]] && return 0
+  [[ $status == 000 || $status == 401 || $status == 5* || -z $status ]] && return 1
   rm -f "$mark"
   # An answer that was lost can have moved it already.
   [[ ${out%$'\n'*} == moved || ${out%$'\n'*} == "nothing to move" ]] || return 0
@@ -923,15 +923,18 @@ cmd_session_start() {
       # The status below can fail, and then the next report makes the server forget.
       [[ $source == resume || ( ! -f $STATE_DIR/joined-$SESSION && ! -f $STATE_DIR/move-$SESSION ) ]] || touch "$STATE_DIR/forget-$SESSION"
       # With the source, this call neither starts a turn nor confirms what a listener was sent.
-      status=$(call_tool status '' "$source" 2>&1)
-      local answered=yes
+      local answered=yes refusal="$STATE_DIR/refusal-$SESSION"
+      status=$(API_MAX_S=8 call_tool status '' "$source" 2>"$refusal")
+      # The server came back between the move and this call.
+      if [[ $status != "You are "* && -f $STATE_DIR/move-$SESSION ]] && move_agent; then status=$(API_MAX_S=8 call_tool status '' "$source" 2>"$refusal"); fi
       if [[ $status != "You are "* && ( -f $STATE_DIR/joined-$SESSION || -f $STATE_DIR/move-$SESSION ) ]]; then
-        case $status in
-          # The server refused, so the session is no member, signed out or blocked.
+        case $status$(cat "$refusal" 2>/dev/null) in
+          # The session is no member, signed out or blocked.
           *'not joined a project'*|*'multiplayr login'*|*'Multiplayr is blocked'*) ;;
           *) answered= status="The Multiplayr server did not answer just now. Before your next Multiplayr step call status, which gives your name, task and topics." ;;
         esac
       fi
+      rm -f "$refusal"
       if [[ -z $answered || $status == "You are "* ]]; then
         [[ -z $answered ]] || touch "$STATE_DIR/joined-$SESSION"
         # Without the mark the session's first turn reports at once, and the answer carries instructions too long for this hook.
