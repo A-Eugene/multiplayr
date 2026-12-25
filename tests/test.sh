@@ -288,6 +288,23 @@ echo $old >"$STATE_DIR/stream-k3.pid"; (SESSION=k3; end_listener); sleep 0.3
 check "another process with that id is not" "$(is kill -0 $old 2>/dev/null)" yes
 kill $old 2>/dev/null; wait $old $orphan 2>/dev/null
 
+# Uploads and downloads. The fake curl keeps the config it was given.
+echo tok >"$tmp/token-up"; mkdir -p "$tmp/up"; echo x >"$tmp/up/a;b, c.txt"; echo x >"$tmp/up/報告.txt"; echo x >"$tmp/up/plain.txt"
+upload_as() { (curl() { cat >"$tmp/config"; printf 'uploaded\n200'; }; eval "$real_api"; TOKEN_FILE="$tmp/token-up" SESSION=u1; cmd_upload T "$@") 2>&1; }
+copies() { ls "${TMPDIR:-/tmp}" | grep -c '^tmp\.'; }
+upload_as "$tmp/up/a;b, c.txt" >/dev/null
+check "a file name with curl's own signs goes quoted" "$(grep '^form = ' "$tmp/config" | grep -c '=@\\".*a;b, c.txt\\";filename=\\"a;b, c.txt\\""$')" 1
+before=$(copies); upload_as "$tmp/up/報告.txt" >/dev/null
+check "a name in another script stays whole" "$(grep -c 'filename=\\"報告.txt\\""$' "$tmp/config")" 1
+check "and no copy is left" "$(copies)" "$before"
+check "a mistyped second file is no text" "$(upload_as "$tmp/up/plain.txt" plian.txt)" "multiplayr: no file plian.txt"
+check "a word or a link is" "$(upload_as "$tmp/up/plain.txt" done) $(upload_as "$tmp/up/plain.txt" https://a.b/c)" "uploaded uploaded"
+download_as() { (curl() { cat >/dev/null; printf new; return "$fail"; }; fail=$1; TOKEN_FILE="$tmp/token-up"; cmd_download f1 "$2") 2>&1; }
+echo old >"$tmp/up/kept"
+check "a broken download keeps the old file" "$(download_as 18 "$tmp/up/kept") $(cat "$tmp/up/kept") $(ls -A "$tmp/up" | grep -c multiplayr)" "multiplayr: download failed old 0"
+check "a whole one replaces it" "$(download_as 0 "$tmp/up/kept" >/dev/null; cat "$tmp/up/kept")" new
+check "a folder is refused" "$(download_as 0 "$tmp/up")" "multiplayr: $tmp/up is a folder, give the path of a file"
+
 # Only a Stop means that the agent is done.
 sent_body() { curl() { cat >"$tmp/config"; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"$1\",\"notification_type\":\"$2\",\"message\":\"m\"${3:+,$3}}"; unset -f curl; sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$tmp/config" | tr -d '\\'; }
 check "a Stop reports the turn's end" "$(sent_body Stop '')" '{"state":"idle"}'

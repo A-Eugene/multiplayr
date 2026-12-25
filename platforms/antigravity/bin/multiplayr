@@ -103,13 +103,15 @@ api() {
   while (( $# )); do
     case $1 in
       -d) if fits_config "$2"; then config+=$'\n'$(config_text data-binary "$2"); else args+=(--data-binary "$2"); fi; shift 2 ;;
-      --form-string) config+=$'\n'$(config_text form-string "$2"); shift 2 ;;
+      --form|--form-string) config+=$'\n'$(config_text "${1#--}" "$2"); shift 2 ;;
       *) args+=("$1"); shift ;;
     esac
   done
-  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || die "server unreachable"
+  out=$(curl -sS -X "$method" -w '\n%{http_code}' -K - <<<"$config" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" ${args[@]+"${args[@]}"} "$SERVER$path") || { [[ $? == 26 ]] && die "cannot read the file"; die "server unreachable"; }
   status=${out##*$'\n'}
   out=${out%$'\n'*}
+  # A page comes from the proxy in front of the server.
+  [[ $status == 413 && $out == *\<html* ]] && out="the file is too large"
   [[ $status == 2* ]] || die "$out"
   printf '%s\n' "$out"
 }
@@ -223,26 +225,52 @@ cmd_upload() {
   local usage='usage: multiplayr upload <topic> <file>... [text]' text= file last
   local topic=${1:?$usage}; shift
   (( $# )) || die "$usage"
-  # A last argument after a file that names no file is the text.
+  # A last argument after a file that names no file is the text, unless it looks like a mistyped file name.
   last=${!#}
   if (( $# > 1 )) && [[ ! -f $last ]]; then
-    [[ $last == *[[:space:]]* || $# == 2 ]] || die "no file $last"
+    [[ $last == *[[:space:]]* || $last == *://* || ( $# == 2 && $last != *.[A-Za-z]* ) ]] || die "no file $last"
     text=$last
     set -- "${@:1:$#-1}"
   fi
   for file in "$@"; do [[ -f $file ]] || die "no file $file"; done
   while (( $# )); do
     file=$1; shift
-    api POST /api/agent/upload --form-string "topic=$topic" -F "file=@$file" --form-string "text=$( (( $# )) || printf '%s' "$text")" || return 1
+    upload_file "$topic" "$file" "$( (( $# )) || printf '%s' "$text")" || return 1
   done
 }
 
-cmd_download() {
-  local id=${1:?usage: multiplayr download <file id> <path>} dest=${2:?usage: multiplayr download <file id> <path>}
+# Uploads file $2 to topic $1 with text $3. In a subshell, whose exit removes the copy.
+upload_file() (
+  topic=$1 file=$2 text=$3 name=${2##*/} copy=
+  if command -v cygpath >/dev/null; then
+    name=${name##*\\}
+    # Windows curl opens no path with characters outside its code page, so such a file goes from a copy.
+    if [[ $file == *[![:ascii:]]* ]]; then
+      copy=$(mktemp) && trap 'rm -f "$copy"' EXIT && cp "$file" "$copy" || die "cannot copy $file"
+      file=$(cygpath -ms "$copy")
+    else
+      file=$(cygpath -m "$file")
+    fi
+  fi
+  # Quoted, because curl reads ; and , as its own signs.
+  quoted() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; printf '"%s"' "$s"; }
+  api POST /api/agent/upload --form-string "topic=$topic" --form "file=@$(quoted "$file");filename=$(quoted "$name")" --form-string "text=$text"
+)
+
+# In a subshell, whose exit removes the unfinished file. The path goes to the shell, because Windows curl writes other characters than its code page has as _.
+cmd_download() (
+  usage='usage: multiplayr download <file id> <path>'
+  id=${1:?$usage} dest=${2:?$usage}
   token >/dev/null || exit 1
-  curl -sSf -K - <<<"$(auth_config)" -o "$dest" "$SERVER/api/files/$id" || die "download failed"
+  [[ ! -d $dest ]] || die "$dest is a folder, give the path of a file"
+  part=$(mktemp "$(dirname "$dest")/.multiplayr.XXXXXX") || die "cannot write to $(dirname "$dest")"
+  trap 'rm -f "$part"' EXIT
+  curl -sSf -K - <<<"$(auth_config)" "$SERVER/api/files/$id" >"$part" || die "download failed"
+  # mktemp lets only the owner read the file.
+  chmod "$(printf '%o' $(( 0666 & ~0$(umask) )))" "$part"
+  mv -f "$part" "$dest" || die "cannot write $dest"
   echo "saved $dest"
-}
+)
 
 # Prints one line per wake. Reconnects after network errors and exits when the session has joined no project or is signed out.
 # With --once it exits after the first line, which is how a background command wakes an agent that has no monitor.
