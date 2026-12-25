@@ -232,6 +232,11 @@ kill $old 2>/dev/null; wait $old 2>/dev/null
 bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r1.pid"; touch "$STATE_DIR/replace-r1"
 got=$(listen_as Stop); kept=$(is kill -0 $old 2>/dev/null); kill $old 2>/dev/null; wait $old 2>/dev/null
 check "a listener that may belong to a closed terminal is replaced once" "$got $kept $(is test -f "$STATE_DIR/replace-r1")" "wake for --once no no"
+# The server answers the report of a turn's end with the held messages, so such a listener must be gone by then.
+bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r1.pid"; touch "$STATE_DIR/replace-r1"; echo tok >"$tmp/token-r1"
+(curl() { cat >/dev/null; is kill -0 $old >"$tmp/kept-r1" 2>/dev/null; printf '\n204'; }; TOKEN_FILE="$tmp/token-r1" PLATFORM=CLAUDE_CODE SESSION=r1; cmd_state idle <<<'{"session_id":"r1","hook_event_name":"Stop"}' >/dev/null)
+kill $old 2>/dev/null; wait $old 2>/dev/null; rm -f "$STATE_DIR/ended-r1"
+check "and is gone before the turn's end is reported" "$(cat "$tmp/kept-r1")" no
 bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r0.pid"
 stop_r1() { (START_SESSION=r0 SESSION=r1; await_turn_end() { :; }; cmd_watch() { :; }; cmd_listen <<<'{"session_id":"r1","hook_event_name":"Stop"}'); }
 rm -f "$STATE_DIR/joined-r1"; stop_r1
