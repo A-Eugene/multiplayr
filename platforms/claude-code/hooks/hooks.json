@@ -5,11 +5,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" session-start \"${CLAUDE_PLUGIN_ROOT}\""
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE session-start \"${CLAUDE_PLUGIN_ROOT}\""
           },
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" listen",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen",
             "async": true,
             "asyncRewake": true,
             "timeout": 31536000
@@ -22,7 +22,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state thinking"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state thinking"
           }
         ]
       }
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" hook PreToolUse"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE hook PreToolUse"
           }
         ]
       }
@@ -43,7 +43,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state thinking"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state thinking"
           }
         ]
       }
@@ -53,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state thinking"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state thinking"
           }
         ]
       }
@@ -63,7 +63,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state idle"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state idle"
           }
         ]
       }
@@ -73,7 +73,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" hook PreCompact"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE hook PreCompact"
           }
         ]
       }
@@ -83,11 +83,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state idle"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state idle"
           },
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" listen",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen",
             "async": true,
             "asyncRewake": true,
             "timeout": 31536000
@@ -100,11 +100,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state idle"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state idle"
           },
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" listen",
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE listen",
             "async": true,
             "asyncRewake": true,
             "timeout": 31536000
@@ -117,7 +117,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" state idle"
+            "command": "M=\"$HOME/.local/bin/multiplayr\"; [ -x \"$M\" ] || M=\"${CLAUDE_PLUGIN_ROOT}/bin/multiplayr\"; \"$M\" --platform=CLAUDE_CODE state idle"
           }
         ]
       }
