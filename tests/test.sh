@@ -232,6 +232,12 @@ printf '#!/bin/bash\necho "$*" >>"%s/watchargs"\n(( $(wc -l <"%s/watchargs") > 1
 check "a listener reconnects after a dead stream" "$(PATH="$tmp/fakebin:$PATH" SESSION=w1 RECONNECT_S=0; cmd_watch --once)" again
 check "and only then asks for what was lost" "$(grep -c X-Multiplayr-Start "$tmp/watchargs") $(tail -1 "$tmp/watchargs" | grep -c X-Multiplayr-Start)" "1 1"
 
+sleep 20 & old=$!; echo $old >"$STATE_DIR/relay-q1.pid"; echo $old >"$STATE_DIR/wait-q1.pid"; touch "$STATE_DIR/joined-q1"
+(SESSION=q1; setsid() { :; }; start_relay; wait)
+check "a process that took over an old relay's id does not keep a relay from starting" "$([[ $(cat "$STATE_DIR/relay-q1.pid") == $old ]] && echo same || echo new)" new
+check "nor one that took over an old waiter's id the reminder to wait" "$(TOKEN_FILE=/nowhere PLATFORM=ANTIGRAVITY cmd_state idle <<<'{"conversationId":"q1","terminationReason":"model_stop"}' | grep -c 'not running')" 1
+kill $old 2>/dev/null; wait $old 2>/dev/null
+
 # Ending a listener ends its stream too. The curl left behind took the next wake and handed it to nobody.
 printf '#!/bin/sh\necho $$ >"%s/streampid"\nsleep 20\n:\n' "$tmp" >"$tmp/fakebin/curl" && chmod +x "$tmp/fakebin/curl"
 mkdir -p "$HOME/.config/multiplayr" "$HOME/.cache/multiplayr"; echo tok >"$HOME/.config/multiplayr/token"; rm -f "$tmp/streampid"

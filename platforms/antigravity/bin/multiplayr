@@ -398,7 +398,7 @@ cmd_state() {
     fi
     if [[ $state == idle && -n $SESSION && -f $STATE_DIR/joined-$SESSION ]] &&
        [[ $(json_bool continuationActive <<<"$input") != true ]] &&
-       ! kill -0 "$(cat "$STATE_DIR/wait-$SESSION.pid" 2>/dev/null)" 2>/dev/null; then
+       ! runs "$(cat "$STATE_DIR/wait-$SESSION.pid" 2>/dev/null)" 'multiplayr.* wait'; then
       case $(json_field terminationReason <<<"$input") in
         NO_TOOL_CALL|model_stop)
           echo '{"decision":"continue","reason":"Multiplayr wake listener is not running. Start multiplayr wait as a background daemon (IsDaemon: true, WaitMsBeforeAsync: 500) so this session wakes on new Multiplayr messages."}'
@@ -520,7 +520,7 @@ cmd_relay() {
 start_relay() {
   local pidfile="$STATE_DIR/relay-$SESSION.pid"
   mkdir -p "$STATE_DIR"
-  kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null && return
+  runs "$(cat "$pidfile" 2>/dev/null)" 'multiplayr.* relay' && return
   local detach=; command -v setsid >/dev/null && detach=setsid
   MULTIPLAYR_SESSION=$SESSION $detach "$0" relay </dev/null >/dev/null 2>&1 &
   echo $! >"$pidfile"
