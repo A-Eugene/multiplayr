@@ -383,6 +383,17 @@ check "without a recorded MCP process nothing is known" "$(alive '')" yes
 sleep 0 & gone=$!; wait "$gone"; : >"$STATE_DIR/mcp-w1.$gone"; check "one whose MCP process ended is gone" "$(alive '')" no
 (exec -a 'multiplayr mcp' sleep 30) & mcp=$!; sleep 0.3; : >"$STATE_DIR/mcp-w1.$mcp"; check "another terminal's MCP process keeps it" "$(alive '')" yes
 (START_SESSION=w1; drop_ended_mcp); check "only marks of ended ones are dropped" "$(ls "$STATE_DIR" | grep -c '^mcp-w1')" 1
+# A crash runs no hook, but ends the input of the session's tool process.
+crashes() { (curl() { cat >/dev/null; printf '%s' "$*" >>"$tmp/gone"; }; end_listener() { :; }; : >"$tmp/gone"; TOKEN_FILE="$tmp/token-w1"; : >"$TOKEN_FILE"; host_pid() { echo "${claude:-$gone}"; }; ps() { :; }; MCP_BACK_S=$1 PLATFORM=CLAUDE_CODE START_SESSION=$2 SESSION=$2 cmd_mcp </dev/null; grep -c 'isSessionEnd' "$tmp/gone"); }
+: >"$STATE_DIR/joined-w1"; check "a session with another tool process is not reported as gone" "$(crashes 0 w1)" 0
+: >"$STATE_DIR/joined-w2"; check "a crashed session is reported as gone" "$(crashes 0 w2)" 1
+(sleep 0.5; : >"$STATE_DIR/root-w2") & check "one that was resumed meanwhile is not" "$(crashes 2 w2)" 0
+check "nor one whose Claude Code still runs" "$(claude=$$ crashes 0 w2)" 0
+echo w3 >"$STATE_DIR/alias-w2"; : >"$STATE_DIR/joined-w3"; mv "$STATE_DIR/mcp-w1.$mcp" "$STATE_DIR/mcp-w3.$mcp"; check "nor one that another terminal resumed under its new id" "$(crashes 0 w2)" 0
+: >"$STATE_DIR/gone-w3.$mcp"; check "of two that end together, one reports" "$(crashes 0 w2)" 1
+(START_SESSION=w2; drop_ended_mcp); check "no marks stay behind" "$(ls "$STATE_DIR" | grep -c -- '-w2\.')" 0
+rm -f "$STATE_DIR"/alias-w2 "$STATE_DIR"/joined-w3 "$STATE_DIR"/{mcp,gone}-w3.*
+rm -f "$STATE_DIR"/joined-w[12] "$STATE_DIR/root-w2"
 check "a known agent process decides alone" "$(alive "$gone")$(alive $$)" noyes
 kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/mcp-w1.*
 

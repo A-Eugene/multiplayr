@@ -40,6 +40,7 @@ SESSION_GONE_S=${MULTIPLAYR_SESSION_GONE_S:-45}
 WAKE_AFTER_S=4
 LOGIN_POLL_S=3
 RECONNECT_S=10
+MCP_BACK_S=${MULTIPLAYR_MCP_BACK_S:-10}
 SIGNED_OUT_S=60
 RELEASE_URL=https://raw.githubusercontent.com/A-Eugene/multiplayr/main
 UPDATE_CHECK_MIN=10
@@ -421,7 +422,7 @@ session_alive() {
 # Removes the marks of this session's MCP processes that ended.
 drop_ended_mcp() {
   local file
-  for file in "$STATE_DIR/mcp-$START_SESSION".*; do [[ -f $file ]] && ! runs "${file##*.}" 'multiplayr.* mcp' && rm -f "$file"; done
+  for file in "$STATE_DIR/mcp-$START_SESSION".* "$STATE_DIR/gone-$START_SESSION".*; do [[ -f $file ]] && ! runs "${file##*.}" 'multiplayr.* mcp' && rm -f "$file"; done
   return 0
 }
 
@@ -709,7 +710,11 @@ cmd_pre_tool() {
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
   # This process keeps running its own version when an update arrives.
-  local STARTED=$VERSION
+  local STARTED=$VERSION host=
+  # A reply that Claude Code no longer reads must not end this process before it reports the crash.
+  trap '' PIPE
+  # Git Bash knows no process of Windows.
+  ps -o ppid= -p $$ >/dev/null 2>&1 && host=$(host_pid)
   if [[ $PLATFORM == CLAUDE_CODE && -n $START_SESSION ]]; then
     drop_ended_mcp
     mkdir -p "$STATE_DIR" && : >"$STATE_DIR/mcp-$START_SESSION.$$"
@@ -733,6 +738,39 @@ cmd_mcp() {
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"multiplayr: %s"}}\n' "$id" "$message"
     fi
   done
+  report_gone "$host"
+}
+
+# True while a tool process other than this one serves session $1, or the session this one started in. One whose input has ended marks itself as gone.
+has_other_mcp() {
+  local file start
+  for file in "$STATE_DIR"/mcp-*; do
+    [[ -f $file && ${file##*.} != "$$" && ! -f $STATE_DIR/gone-${file##*/mcp-} ]] || continue
+    start=${file##*/mcp-} start=${start%.*}
+    [[ $start == "$START_SESSION" || $(followed "$start") == "$1" ]] && runs "${file##*.}" 'multiplayr.* mcp' && return 0
+  done
+  return 1
+}
+
+# Reports the end of a Claude Code session whose tool process lost its input. After a crash no hook does, and others would wait for a turn that is over. $1 is the pid of Claude Code where it is known.
+report_gone() {
+  local gone="$STATE_DIR/gone-$START_SESSION.$$"
+  [[ $PLATFORM == CLAUDE_CODE && -n $START_SESSION ]] || return 0
+  mkdir -p "$STATE_DIR" && : >"$gone"
+  # A reconnect starts another tool process for the same session.
+  sleep "$MCP_BACK_S"
+  # Turned off in /mcp.
+  [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && return 0
+  SESSION=$(followed "$START_SESSION")
+  has_other_mcp "$SESSION" && return 0
+  # Resumed since, and its tool process is still starting.
+  [[ $STATE_DIR/root-$SESSION -nt $gone ]] && return 0
+  [[ -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
+  end_listener
+  [[ $SESSION == "$START_SESSION" ]] || end_listener "$START_SESSION"
+  rm -f "$STATE_DIR/open-$SESSION"
+  curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" \
+    -d '{"state":"idle","isTurnEnd":false,"isSessionEnd":true}' "$SERVER/api/agent/state" 2>/dev/null
 }
 
 # Prints the pid of the agent process that started this one: the nearest ancestor that is not a shell.
