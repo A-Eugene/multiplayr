@@ -253,7 +253,7 @@ cmd_watch() {
   done
 }
 
-# Waits until cmd_state, which the same Stop runs at the same time, has reported the turn's end, or 5 seconds. A report that comes after the stream opened acknowledges what the stream brought.
+# Waits until cmd_state, which the same Stop or StopFailure runs at the same time, has reported the turn's end, or 5 seconds. A report that comes after the stream opened acknowledges what the stream brought.
 await_turn_end() {
   local ended="$STATE_DIR/ended-$SESSION" until=$((SECONDS + 5))
   while [[ ! -f $ended ]] && (( SECONDS < until )); do sleep 0.05; done
@@ -266,7 +266,7 @@ cmd_listen() {
   input=$(cat)
   session=$(json_field session_id <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  [[ $(json_field hook_event_name <<<"$input") == Stop ]] && await_turn_end
+  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) await_turn_end ;; esac
   pidfile="$STATE_DIR/listen-$SESSION.pid"
   # A listener left by the process this session ran in before still takes its wakes, and hands them to nobody.
   case $(json_field source <<<"$input") in startup|resume) end_listener ;; esac
@@ -413,7 +413,7 @@ cmd_state() {
     out=$(curl -sS -m 3 -w '\n%{http_code}' -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/state" 2>/dev/null)
     [[ ${out##*$'\n'} == 200 ]] && notice=${out%$'\n'*}
   fi
-  [[ $(json_field hook_event_name <<<"$input") == Stop ]] && mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION"
+  case $(json_field hook_event_name <<<"$input") in Stop|StopFailure) mkdir -p "$STATE_DIR" && touch "$STATE_DIR/ended-$SESSION" ;; esac
   [[ $PLATFORM == CLAUDE_CODE ]] && hook_notes "$(json_field hook_event_name <<<"$input")" "$notice"
   return 0
 }

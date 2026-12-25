@@ -246,7 +246,7 @@ stop_order() { (
   : >"$tmp/order"; rm -f "$STATE_DIR/listen-e1.pid"
   eval "curl() { cat >/dev/null; sleep 0.5; echo idle >>'$tmp/order'; return $1; }"
   cmd_watch() { echo watch >>"$tmp/order"; }
-  input='{"session_id":"e1","hook_event_name":"Stop"}'
+  input="{\"session_id\":\"e1\",\"hook_event_name\":\"${2:-Stop}\"}"
   cmd_listen <<<"$input" & PLATFORM=CLAUDE_CODE cmd_state idle <<<"$input"; wait $!
   tr '\n' ' ' <"$tmp/order"; is test -f "$STATE_DIR/ended-e1"
 ); }
@@ -254,6 +254,10 @@ check "the turn's end is reported before the stream opens" "$(stop_order 0)" "id
 touch "$STATE_DIR/ended-e1"; (curl() { cat >/dev/null; printf '\n204'; }; check_update() { :; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"e1","hook_event_name":"PostToolUse"}')
 check "a mark left by an earlier turn does not open it early" "$(stop_order 0)" "idle watch no"
 check "and the stream opens when that report fails" "$(stop_order 7)" "idle watch no"
+
+check "a turn that ends on an API error listens again after its report" "$(stop_order 0 StopFailure)" "idle watch no"
+check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -cE 'state idle|\\" listen')" 2
+check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
 
 (( fails )) && { echo "$fails failed"; exit 1; }
 echo "all passed"
