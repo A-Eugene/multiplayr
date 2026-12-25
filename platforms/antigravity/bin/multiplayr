@@ -360,12 +360,13 @@ cmd_download() (
 # With --once it exits after the first line, which is how a background command wakes an agent that has no monitor.
 # An update event installs the announced version instead of printing a line.
 cmd_watch() {
-  local once=${1:-} started=${2:-} status event curl pidfile= gone=
+  local once=${1:-} started=${2:-} status event curl gone=
   need_session
   if [[ $once == --once ]]; then
-    pidfile="$STATE_DIR/wait-$SESSION.pid"
-    mkdir -p "$STATE_DIR" && echo $$ >"$pidfile"
-    trap '[[ $(cat "$pidfile" 2>/dev/null) == $$ ]] && rm -f "$pidfile"' EXIT
+    # Not local, because the trap runs after this function.
+    WAIT_FILE="$STATE_DIR/wait-$SESSION.pid"
+    mkdir -p "$STATE_DIR" && echo $$ >"$WAIT_FILE"
+    trap '[[ $(cat "$WAIT_FILE" 2>/dev/null) == $$ ]] && rm -f "$WAIT_FILE"' EXIT
   fi
   mkdir -p "$STATE_DIR"
   while true; do
