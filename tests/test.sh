@@ -95,12 +95,18 @@ START_SESSION=s1 SESSION=s3 follow_new_id compact
 check "a second compact moves it from the previous new id" "$(tail -1 "$tmp/rebinds" | cut -d'<' -f1)$(grep -o 'from[^}]*' <<<"$(tail -1 "$tmp/rebinds")")" 's3from":"s2"'
 START_SESSION=s1 SESSION=s9 follow_new_id resume
 check "a resume points the shell at the resumed id without moving the agent" "$(followed s1) $(wc -l <"$tmp/rebinds")" "s9 2"
-sleep 30 & live=$!
-echo $live >"$STATE_DIR/listen-s9.pid"
-check "an older id's listener stands down while the newest id's listener runs" "$(START_SESSION=s1 SESSION=s2 is newest_listener_running)" yes
+echo 1 >"$STATE_DIR/listen-s9.pid"
+check "an older id's listener stands down for the newest id's listener" "$(START_SESSION=s1 SESSION=s2 is newest_listener_running)" yes
 check "the newest id's listener delivers" "$(START_SESSION=s1 SESSION=s9 is newest_listener_running)" no
-kill $live; wait $live 2>/dev/null
-check "an older id's listener delivers when the newest id has none running" "$(START_SESSION=s1 SESSION=s2 is newest_listener_running)" no
+rm "$STATE_DIR/listen-s9.pid"
+check "an older id's listener delivers when the newest id has none" "$(START_SESSION=s1 SESSION=s2 is newest_listener_running)" no
+listener() { (START_SESSION=s1; cmd_watch() { sleep "$2"; printf '%s' "$3"; }; eval "$(declare -f cmd_listen | sed "s/cmd_watch --once \"\$started\"/cmd_watch --once $2 '$3'/")"; cmd_listen <<<"{\"session_id\":\"$1\"}") 2>&1; }
+listener s1 1.5 wake >"$tmp/wake-old" & old=$!; listener s9 1 wake >"$tmp/wake-new" & new=$!; wait $old $new || true
+check "one wake that both listeners get reaches the session once" "$(cat "$tmp/wake-old" "$tmp/wake-new")" wake
+listener s9 0 '' || true
+check "a refused listener leaves the older one to deliver" "$(is test -f "$STATE_DIR/listen-s9.pid") $(listener s1 0 wake)" "no wake"
+START_SESSION=s1 SESSION=s1 follow_new_id resume
+check "a process that resumes its starting id drops an earlier process's newer id" "$(followed s1)" s1
 unset -f api
 
 # A thinking report's answer names messages that arrived during the turn, and the hook hands it to the running turn.
