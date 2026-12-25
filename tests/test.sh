@@ -441,6 +441,8 @@ check "and leave no lock" "$(ls -d "$STATE_DIR"/update-lock-* 2>/dev/null)" ""
 : >"$tmp/installs"; : >"$tmp/linked"; check "an old process does not install what is there" "$(updates 1)" 0
 check "but points the link at it" "$(wc -l <"$tmp/linked" | tr -d ' ')" 1
 no_update; check "a failed install is tried again by the next one" "$(fails_first=1; updates 3)" 2
+printf '#!/bin/sh\n' >"$tmp/fake/claude"; chmod +x "$tmp/fake/claude"
+check "what follows an install in a subshell runs" "$( (PATH="$tmp/fake:$PATH" PLATFORM=CLAUDE_CODE; [[ -n $PLATFORM ]] && install_published && echo ran) )" ran
 sleep 0 & gone=$!; wait "$gone"
 no_update; mkdir "$STATE_DIR/update-lock-CLAUDE_CODE"; echo "$gone" >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; check "the lock of a killed install is taken over" "$(updates 1)" 1
 no_update; mkdir "$STATE_DIR/update-lock-CLAUDE_CODE"; echo $$ >"$STATE_DIR/update-lock-CLAUDE_CODE/pid"; touch -t 202001010000 "$STATE_DIR/update-lock-CLAUDE_CODE"; check "and that of one that hangs" "$(updates 1)" 1

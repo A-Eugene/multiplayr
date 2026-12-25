@@ -844,15 +844,20 @@ update_antigravity() {
   return "$rc"
 }
 
+# Installs the published plugin with the platform's own commands. Not a string for eval: in a subshell, bash 5.2.12 (Git for Windows) replaces itself with an eval's last command, and what follows never runs.
+install_published() {
+  case $PLATFORM in
+    CLAUDE_CODE) claude plugin marketplace update multiplayr && claude plugin update multiplayr@multiplayr ;;
+    CODEX) codex plugin marketplace upgrade multiplayr && codex plugin add multiplayr@multiplayr ;;
+    ANTIGRAVITY) update_antigravity ;;
+  esac
+}
+
 # Installs the published plugin now, points multiplayr on PATH at it, and prints its rules and this session's status.
 # Hooks run from the version the session started with.
 cmd_reload() {
-  case $PLATFORM in
-    CLAUDE_CODE) claude plugin marketplace update multiplayr >/dev/null && claude plugin update multiplayr@multiplayr >/dev/null || die "update failed" ;;
-    CODEX) codex plugin marketplace upgrade multiplayr >/dev/null && codex plugin add multiplayr@multiplayr >/dev/null || die "update failed" ;;
-    ANTIGRAVITY) update_antigravity || die "update failed" ;;
-    *) die "unsupported platform $PLATFORM" ;;
-  esac
+  case $PLATFORM in CLAUDE_CODE|CODEX|ANTIGRAVITY) ;; *) die "unsupported platform $PLATFORM" ;; esac
+  install_published >/dev/null || die "update failed"
   local root
   root=$(installed_root)
   [[ -f $root/instructions.md ]] || die "no installed plugin found"
@@ -905,11 +910,11 @@ lock_update() {
 
 # Installs the published version, or the given one, in the background when it is newer than the plugin folder's, then moves the link. The new version loads in the next session.
 self_update() {
-  local root=$1 announced=${2:-} manifest update
+  local root=$1 announced=${2:-} manifest
   case $PLATFORM in
-    CLAUDE_CODE) manifest=claude-code/.claude-plugin/plugin.json; update='claude plugin marketplace update multiplayr && claude plugin update multiplayr@multiplayr' ;;
-    CODEX) manifest=codex/.codex-plugin/plugin.json; update='codex plugin marketplace upgrade multiplayr && codex plugin add multiplayr@multiplayr' ;;
-    ANTIGRAVITY) manifest=antigravity/plugin.json; update=update_antigravity ;;
+    CLAUDE_CODE) manifest=claude-code/.claude-plugin/plugin.json ;;
+    CODEX) manifest=codex/.codex-plugin/plugin.json ;;
+    ANTIGRAVITY) manifest=antigravity/plugin.json ;;
     *) return ;;
   esac
   (
@@ -924,7 +929,7 @@ self_update() {
     # Another session may have taken over the lock of an install that hung.
     trap '[[ $(cat "$lock/pid" 2>/dev/null) == "$holder" ]] && rm -rf "$lock"' EXIT
     # Another session may have installed it meanwhile.
-    newer "$latest" "$(installed_version "$root")" && ! eval "$update" || link_newest "$root"
+    newer "$latest" "$(installed_version "$root")" && ! install_published || link_newest "$root"
   ) </dev/null >/dev/null 2>&1 &
 }
 
