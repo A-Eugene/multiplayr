@@ -127,14 +127,15 @@ again() { date -d "-$1 seconds" +%s >"$STATE_DIR/thinking-t1" 2>/dev/null || dat
 check "a report within REPORT_S of the last is skipped" "$(again 3)" 0
 check "a report after REPORT_S brings the messages" "$(again 11)" 1
 big=$(printf '%09000d' 0)
-rm -f "$STATE_DIR/rules-t1"; printf '%s' "$tmp" >"$STATE_DIR/root-t1"; mkdir -p "$tmp/.claude-plugin"; printf '{ "version": "0.0.1" }' >"$tmp/.claude-plugin/plugin.json"
+rm -f "$STATE_DIR/rules-t1" "$STATE_DIR/rules-t1".*; printf '%s' "$tmp" >"$STATE_DIR/root-t1"; mkdir -p "$tmp/.claude-plugin"; printf '{ "version": "0.0.1" }' >"$tmp/.claude-plugin/plugin.json"
 PLUGIN_ROOT="$(cd "$(dirname "$0")/../platforms/claude-code" && pwd)" VERSION=9.9.8
 reply="$big\\n200"
 check "new rules that do not fit beside a notice wait" "$(state_out | grep -c 'updated to')$(is test -f "$STATE_DIR/rules-t1")" 0no
 reply='\n204'
 check "the waiting rules come with the next hook" "$(state_out | grep -c 'updated to 9.9.8')$(cat "$STATE_DIR/rules-t1")" 19.9.8
-rm -f "$STATE_DIR/rules-t1"
+rm -f "$STATE_DIR/rules-t1" "$STATE_DIR/rules-t1".*
 check "an update asks for a footer naming the version" "$(state_out | grep -c 'updated to version 9.9.8 and only works completely after')" 1
+check "a hook that ran at the same time does not repeat it" "$(rm "$STATE_DIR/rules-t1"; state_out)" ''
 check "the footer instruction is given once per update" "$(printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"; state_out)" ''
 start_out() { (call_tool() { echo "You are u/a."; }; link_newest() { :; }; self_update() { :; }; project_instructions() { :; }; curl() { :; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_session_start "$1" <<<"{\"session_id\":\"t1\",\"source\":\"$2\"}" | grep -c 'Stop adding the update footer'); }
 mkdir -p "$tmp/new/.claude-plugin"; printf '{ "version": "9.9.8" }' >"$tmp/new/.claude-plugin/plugin.json"
@@ -145,7 +146,7 @@ check "a restart still on the old version keeps the footer" "$(start_out "$tmp" 
 printf '%s' 9.9.8 >"$STATE_DIR/rules-t1"
 check "a compact without a restart keeps the footer" "$(start_out "$tmp" compact)" 0
 check "and the next hook gives it again" "$(state_out | grep -c 'only works completely after')" 1
-rm -f "$STATE_DIR/rules-t1"
+rm -f "$STATE_DIR/rules-t1" "$STATE_DIR/rules-t1".*
 check "the end of a turn does not use up the new rules" "$(curl() { cat >/dev/null; printf '\n204'; }; PLATFORM=CLAUDE_CODE SESSION=t1 cmd_state idle <<<'{"session_id":"t1","hook_event_name":"Stop"}')$(is test -f "$STATE_DIR/rules-t1")" no
 printf '%s' "$VERSION" >"$STATE_DIR/rules-t1"
 unset -f check_update
@@ -232,11 +233,18 @@ bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen
 got=$(listen_as Stop); kept=$(is kill -0 $old 2>/dev/null); kill $old 2>/dev/null; wait $old 2>/dev/null
 check "a listener that may belong to a closed terminal is replaced once" "$got $kept $(is test -f "$STATE_DIR/replace-r1")" "wake for --once no no"
 bash "$tmp/multiplayr" listen & old=$!; sleep 0.3; echo $old >"$STATE_DIR/listen-r0.pid"
-(START_SESSION=r0 SESSION=r1; await_turn_end() { :; }; cmd_watch() { :; }; cmd_listen <<<'{"session_id":"r1","hook_event_name":"Stop"}')
+stop_r1() { (START_SESSION=r0 SESSION=r1; await_turn_end() { :; }; cmd_watch() { :; }; cmd_listen <<<'{"session_id":"r1","hook_event_name":"Stop"}'); }
+rm -f "$STATE_DIR/joined-r1"; stop_r1
+check "a turn's end keeps the starting id's listener when the agent did not move" "$(is kill -0 $old 2>/dev/null)" yes
+touch "$STATE_DIR/joined-r1"; stop_r1
 check "a turn's end ends the starting id's listener after the agent moved" "$(is kill -0 $old 2>/dev/null)" no
 kill $old 2>/dev/null; wait $old 2>/dev/null
 opened() { (link_newest() { :; }; self_update() { :; }; TOKEN_FILE=/nowhere PLATFORM=CLAUDE_CODE START_SESSION=o1 SESSION=o1 cmd_session_start "$tmp" <<<"{\"session_id\":\"o1\",\"source\":\"$1\"}") >/dev/null 2>&1; cat "$STATE_DIR/open-o1"; }
 check "each terminal that opens a session is counted, a compact is not" "$(opened startup) $(opened resume) $(opened compact)" "1 2 2"
+
+check "a listener waits before it wakes its session" "$(SECONDS=0; sleep() { (( $1 >= 2 )) && echo slept; }; listen_as Stop)" $'slept\nwake for --once'
+check "at least 3 real seconds, of which bash can count one too many" "$(( WAKE_AFTER_S >= 4 ))" 1
+check "and at once when it ran longer" "$(SECONDS=9; sleep() { echo "slept $1"; }; listen_as Stop)" 'wake for --once'
 
 # A stream that broke before its first line lost what it was sent, so the next one asks for it again.
 printf '#!/bin/bash\necho "$*" >>"%s/watchargs"\n(( $(wc -l <"%s/watchargs") > 1 )) && printf "data: again\\n\\n"\n' "$tmp" "$tmp" >"$tmp/fakebin/curl"; chmod +x "$tmp/fakebin/curl"
@@ -305,6 +313,54 @@ check "and the hooks run both there" "$(grep -A20 '"StopFailure"' "$PLUGIN_ROOT/
 check "which is no turn's end" "$(sent_body StopFailure '')" '{"state":"idle","isTurnEnd":false}'
 check "StopFailure sends error and usage-limit message" "$(sent_body StopFailure '' '"error":"rate_limit","last_assistant_message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"')" '{"state":"idle","isTurnEnd":false,"error":"rate_limit","message":"You'\''ve hit your 5-hour limit · resets 1:26pm (Asia/Singapore)"}'
 check "StopFailure omits an oversized last_assistant_message" "$(sent_body StopFailure '' "\"error\":\"rate_limit\",\"last_assistant_message\":\"$(printf '%0520d' 0)\"")" '{"state":"idle","isTurnEnd":false,"error":"rate_limit"}'
+
+check "control characters are left out of JSON text" "$(json_escape "$(printf '\033[31mred\033[0m\ta\nb \342\211\245')")" '[31mred[0m\ta\nb ≥'
+
+check_update() { :; }
+failed() { rm -f "$STATE_DIR/thinking-t1"; (curl() { cat >/dev/null; printf 'news\n200'; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<"{\"session_id\":\"t1\",\"hook_event_name\":\"PostToolUseFailure\",\"tool_input\":{\"session_id\":\"other\"},\"is_interrupt\":$1}"); }
+check "a failed tool call brings messages" "$(failed false | grep -c '"PostToolUseFailure","additionalContext":"news"')" 1
+check "and reports for its session, not for one its input names" "$(is test -f "$STATE_DIR/thinking-t1")$(is test -f "$STATE_DIR/thinking-other")" yesno
+check "an interrupted one starts no turn" "$(failed true)$(is test -f "$STATE_DIR/thinking-t1")" no
+check "the hooks run after a failed tool call" "$(grep -A8 '"PostToolUseFailure"' "$PLUGIN_ROOT/hooks/hooks.json" | grep -c 'state thinking')" 1
+
+check "a tool input with a notification type is still reported" "$(rm -f "$STATE_DIR/thinking-t1"; (curl() { cat >/dev/null; printf 'news\n200'; }; PLATFORM=CLAUDE_CODE cmd_state thinking <<<'{"session_id":"t1","hook_event_name":"PostToolUse","tool_input":{"notification_type":"email"}}') | grep -c news)" 1
+check "a dialog that opens a page waits for the owner too" "$(sent_body Notification elicitation_url_dialog)" '{"state":"idle","approval":"m"}'
+: >"$tmp/config"; touch "$STATE_DIR/thinking-t1"
+check "a notification that stops nothing is not reported" "$(sent_body Notification auth_success)$(is test -f "$STATE_DIR/thinking-t1")" yes
+
+rm -f "$STATE_DIR/skills-t1"; (curl() { cat >/dev/null; return 28; }; PLATFORM=CLAUDE_CODE cmd_pre_tool <<<'{"session_id":"t1","tool_name":"Edit"}')
+check "an edit asks again when the server did not answer" "$(is test -f "$STATE_DIR/skills-t1")" no
+echo r9 >"$STATE_DIR/alias-r1"; (START_SESSION=r1; listen_as resume >/dev/null)
+check "a listener of a resumed starting id drops the older alias" "$(is test -f "$STATE_DIR/alias-r1")" no
+
+check_update() { :; }
+rm -f "$STATE_DIR/joined-t1" "$STATE_DIR/thinking-t1"; reply='news\n200'
+check "a session that lost its joined mark shows its notice" "$(state_out | grep -c news)" 1
+reply='not joined\n409'; state_out
+check "a session that joined nothing does not ask at each tool call" "$(is test -f "$STATE_DIR/joined-t1")$(( $(cat "$STATE_DIR/thinking-t1") > $(date +%s) + 500 ))" no1
+
+# An answer that never arrived is named in the next report, so the server gives it again.
+report_as() { rm -f "$STATE_DIR/thinking-l1"; (eval "curl() { cat >\"\$tmp/config\"; printf 'news\\n${4:-200}'; return $1; }"; PLATFORM=CLAUDE_CODE cmd_state "$2" <<<"{\"session_id\":\"l1\",\"hook_event_name\":\"$3\"}") | grep -c news; }
+lost_ids() { tr -d '\\' <"$tmp/config" | sed -n 's/.*"lost":\[\([^]]*\)\].*/\1/p'; }
+pending() { (cd "$STATE_DIR"; for f in pending-l1.*; do [[ -f $f ]] && echo "\"${f#*.}\""; done); }
+check "an answer cut off by the time limit is not shown" "$(report_as 28 thinking PostToolUse)" 0
+id=$(pending)
+check "a server error keeps it for the next report" "$(report_as 0 idle Stop 500 >/dev/null; pending)" "$id"
+check "the turn's end names it" "$(report_as 0 idle Stop >/dev/null; lost_ids)" "$id"
+check "once" "$(pending)$(report_as 0 thinking PostToolUse; lost_ids)" 1
+check "a report that never left is not named" "$(report_as 7 thinking PostToolUse)$(pending)" 0
+bash "$tmp/multiplayr" state & old=$!; sleep 0.3; echo $old >"$STATE_DIR/pending-l1.x-1"
+check "a report that still waits for its answer is not named" "$(report_as 0 idle Notification >/dev/null; lost_ids)" ''
+kill $old 2>/dev/null; wait $old 2>/dev/null
+check "one whose hook was killed is" "$(report_as 0 idle Notification >/dev/null; lost_ids)" '"x-1"'
+
+# A throttled hook ends before it reads the settings. The trace shows how far the script came.
+hook_run() { (unset CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID MULTIPLAYR_PLATFORM; printf '{"session_id":"f1","hook_event_name":"%s","tool_response":"%0200000d"}' "$1" 0 | bash -x "$PLUGIN_ROOT/../../core/multiplayr" state thinking 2>&1 | grep -c '^+ CONFIG_DIR='); }
+mkdir -p "$HOME/.cache/multiplayr"; date +%s >"$HOME/.cache/multiplayr/thinking-f1"; rm -f "$HOME/.config/multiplayr/token"
+check "a tool call right after a report costs almost nothing" "$(hook_run PostToolUse)" 0
+check "a prompt still runs the whole hook" "$(hook_run UserPromptSubmit)" 1
+echo 1 >"$HOME/.cache/multiplayr/thinking-f1"
+check "so does a tool call after REPORT_S" "$(hook_run PostToolUse)" 1
 
 for copy in "$PLUGIN_ROOT"/../*/bin/multiplayr; do check "build.sh ran for ${copy#*/../}" "$(is cmp -s "$PLUGIN_ROOT/../../core/multiplayr" "$copy")" yes; done
 
