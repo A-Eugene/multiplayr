@@ -490,6 +490,10 @@ cmd_state() {
       fi
       ;;
   esac
+  # Before the report, because the server answers a turn's end with the held messages, and a closed terminal's listener would take them.
+  case $event in
+    Stop|StopFailure) [[ -f $STATE_DIR/replace-$SESSION ]] && { rm -f "$STATE_DIR/replace-$SESSION"; end_listener; } ;;
+  esac
   if [[ -n $send ]]; then
     local file pid report= lost= failure lost_files=()
     if [[ $PLATFORM == CLAUDE_CODE ]]; then
