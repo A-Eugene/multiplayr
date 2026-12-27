@@ -473,10 +473,10 @@ signed_in_as old; check "without the server it points to the account page" "$(an
 
 # A session that runs on while its machine is signed out.
 signed_out_then() { local answers="$1"; shift; : >"$tmp/watches"; (IS_LISTENER=${2-yes} SIGNED_OUT_S=0 RECONNECT_S=0 HOST=$$ PLATFORM=CLAUDE_CODE SESSION=w9; exec() { "$@"; }; session_alive() { ${closed:+false}; }
-  curl() { cat >/dev/null; echo x >>"$tmp/watches"; grep -o 'Start: [a-z]*' <<<"$*" | cut -d' ' -f2 >>"$tmp/watch-starts"; local n; n=$(wc -l <"$tmp/watches" | tr -d ' '); (( n > $(wc -w <<<"$answers") )) && n=$(wc -w <<<"$answers"); n=$(cut -d' ' -f"$n" <<<"$answers"); [[ $n == 200 ]] && printf 'data: hello\n\n' || printf '\nstatus:%s\n' "${n%e}"; }; cmd_watch $1); echo "tries $(wc -l <"$tmp/watches" | tr -d ' ')"; }
+  curl() { cat >/dev/null; [[ $* != */api/agent/status* ]] || return 0; echo x >>"$tmp/watches"; grep -o 'Start: [a-z]*' <<<"$*" | cut -d' ' -f2 >>"$tmp/watch-starts"; local n; n=$(wc -l <"$tmp/watches" | tr -d ' '); (( n > $(wc -w <<<"$answers") )) && n=$(wc -w <<<"$answers"); n=$(cut -d' ' -f"$n" <<<"$answers"); [[ $n == 200 ]] && printf 'data: hello\n\n' || printf '\nstatus:%s\n' "${n%e}"; }; cmd_watch $1); echo "tries $(wc -l <"$tmp/watches" | tr -d ' ')"; }
 touch "$STATE_DIR/joined-w9"
 check "a listener waits for the next sign-in" "$(signed_out_then '401 401 200' --once)" $'hello\ntries 3'
-check "whose stream counts as a new one" "$(signed_out_then '200e 401 200' --once >/dev/null; tail -1 "$tmp/watch-starts")" yes
+check "whose stream counts as a new one" "$(signed_out_then '200e 401 200' --once >/dev/null; tail -1 "$tmp/watch-starts")" retry
 check "but not after its session has ended" "$(closed=yes signed_out_then '401 401 200' --once)" "tries 1"
 check "and a session of no project ends it" "$(signed_out_then '401 204 200' --once)" "tries 2"
 check "Antigravity's wait still returns" "$(signed_out_then '401 401 200' --once '')" "tries 1"
@@ -524,6 +524,46 @@ bash "$tmp/multiplayr" state & old=$!; sleep 0.3; echo $old >"$STATE_DIR/pending
 check "a report that still waits for its answer is not named" "$(report_as 0 idle Notification >/dev/null; lost_ids)" ''
 kill $old 2>/dev/null; wait $old 2>/dev/null
 check "one whose hook was killed is" "$(report_as 0 idle Notification >/dev/null; lost_ids)" '"x-1"'
+
+# The status that a background loop sends, whatever the model does.
+# The real tool process below finds its files here.
+OLD_STATE_DIR=$STATE_DIR STATE_DIR="$HOME/.cache/multiplayr" OLD_TOKEN_FILE=$TOKEN_FILE TOKEN_FILE="$tmp/token-y1"; mkdir -p "$STATE_DIR"; : >"$TOKEN_FILE"
+status_body() { : >"$tmp/config"; (curl() { cat >"$tmp/config"; [[ $* == */api/agent/status* ]] && echo leak; }; send_status "$@"); sed -n 's/^data-binary = "\(.*\)"$/\1/p' "$tmp/config" | sed 's/\\\(.\)/\1/g'; }
+hook_y1() { (curl() { cat >/dev/null; printf '\n204'; }; check_update() { :; }; move_agent() { :; }; PLATFORM=CLAUDE_CODE cmd_state "$1" <<<"{\"session_id\":\"y1\",\"hook_event_name\":\"$2\"${3:+,$3}}" >/dev/null); }
+hit_y1() { hook_y1 idle StopFailure '"error":"rate_limit","last_assistant_message":"You hit your \"5-hour\" limit · resets 1:26pm (Asia/Singapore)"'; }
+check "a session that joined nothing sends no status" "$(status_body y1)" ""
+: >"$STATE_DIR/joined-y1"; check "a status alone says that the session is alive" "$(status_body y1)" '{}'
+hit_y1; check "the loop's says so" "$(status_body y1 loop | cut -c1-24)" '{"isLoop":true,"limit":{'
+check "a usage limit is in it, with its text" "$(status_body y1 | sed -E 's/[0-9]+\}\}$/N}}/')" '{"limit":{"error":"rate_limit","message":"You hit your \"5-hour\" limit · resets 1:26pm (Asia/Singapore)","ageS":N}}'
+printf '%s\n' "$(( $(date +%s) - 500 ))" rate_limit m >"$STATE_DIR/limit-y1"; age=$(status_body y1 | grep -oE '[0-9]+'); check "and its age" "$(( age >= 500 && age < 510 ))" 1
+hook_y1 idle Notification '"notification_type":"idle_prompt"'; check "a prompt that waits does not end it" "$(is test -f "$STATE_DIR/limit-y1")" yes
+date +%s >"$STATE_DIR/thinking-y1"; hook_y1 thinking UserPromptSubmit; check "a new turn does, also right after a report" "$(is test -f "$STATE_DIR/limit-y1")" no
+hit_y1; hook_y1 idle SessionEnd '"reason":"clear"'; check "a clear keeps it for the new id" "$(is test -f "$STATE_DIR/limit-y1")" yes
+hook_y1 idle Stop; check "and so does a finished one" "$(is test -f "$STATE_DIR/limit-y1")" no
+hook_y1 idle StopFailure '"error":"server_error","last_assistant_message":"x"'; check "another error is no limit" "$(is test -f "$STATE_DIR/limit-y1")" no
+hit_y1; echo "y1 0" >"$STATE_DIR/move-y2"; (curl() { cat >/dev/null; printf 'moved\n200'; }; SESSION=y2 move_agent); check "a compact takes the limit along" "$(is test -f "$STATE_DIR/limit-y1") $(is test -f "$STATE_DIR/limit-y2")" "no yes"
+echo y2 >"$STATE_DIR/alias-y1"
+# A tool process as Claude Code runs it. Its curl writes down what it sends, and for which session.
+mkdir -p "$tmp/loop"; cat >"$tmp/loop/curl" <<'SH'
+#!/usr/bin/env bash
+body=$(cat | tr -d '\\' | grep -oE 'isStopping|"isLoop":true,"limit' | tr -d '":,' | head -1)
+[[ $* == */api/agent/status* ]] && echo "$(grep -o 'Session: [a-z0-9]*' <<<"$*") ${body:-alive}" >>"$LOOP_LOG"
+exit 0
+SH
+chmod +x "$tmp/loop/curl"
+export LOOP_LOG="$tmp/loop/log"
+tool_process() { : >"$LOOP_LOG"; mkfifo "$tmp/loop/in" 2>/dev/null; (export PATH="$tmp/loop:$PATH" MULTIPLAYR_PLATFORM=CLAUDE_CODE MULTIPLAYR_SESSION=y1 MULTIPLAYR_STATUS_S=1 MULTIPLAYR_MCP_BACK_S=0 XDG_CONFIG_HOME="$tmp/loop/config"; mkdir -p "$XDG_CONFIG_HOME/multiplayr"; : >"$XDG_CONFIG_HOME/multiplayr/token"; exec bash "$PLUGIN_ROOT/../../core/multiplayr" mcp <"$tmp/loop/in" >"$tmp/loop/out") & tool=$!; exec 7>"$tmp/loop/in"; }
+if ps -o ppid= -p $$ >/dev/null 2>&1; then
+  tool_process; sleep 3.5; check "it goes on without any request, under the newest id, with the limit" "$(sort -u "$LOOP_LOG")" "Session: y2 isLooptruelimit"
+  check "and writes nothing to Claude Code" "$(cat "$tmp/loop/out")" ""
+  kill -9 "$tool"; wait "$tool" 2>/dev/null; sleep 2.5; check "a killed tool process says that no more come, once" "$(grep -c isStopping "$LOOP_LOG")" 1
+  before=$(wc -l <"$LOOP_LOG"); sleep 2; check "and its loop has ended" "$(wc -l <"$LOOP_LOG")" "$before"; exec 7>&-
+  tool_process; sleep 1.5; exec 7>&-; wait "$tool"; check "so does one that Claude Code closed while it goes on" "$(tail -1 "$LOOP_LOG")" "Session: y2 isStopping"
+  (exec -a 'multiplayr mcp' sleep 20) & other=$!; sleep 0.3; : >"$STATE_DIR/mcp-y2.$other"
+  tool_process; sleep 1.5; exec 7>&-; wait "$tool"; check "but not while another terminal has the session" "$(grep -c isStopping "$LOOP_LOG")" 0
+  kill "$other"; wait "$other" 2>/dev/null
+fi
+STATE_DIR=$OLD_STATE_DIR TOKEN_FILE=$OLD_TOKEN_FILE
 
 # A throttled hook ends before it reads the settings. The trace shows how far the script came.
 hook_run() { (unset CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID MULTIPLAYR_PLATFORM; printf '{"session_id":"f1","hook_event_name":"%s","tool_response":"%0200000d"}' "$1" 0 | bash -x "$PLUGIN_ROOT/../../core/multiplayr" state thinking 2>&1 | grep -c '^+ CONFIG_DIR='); }

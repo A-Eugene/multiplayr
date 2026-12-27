@@ -33,6 +33,8 @@ START_SESSION=$SESSION
 # Agents strip most variables from MCP servers, so state lives under HOME.
 STATE_DIR="$HOME/.cache/multiplayr"
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
+# The server counts a session as gone after 100 seconds without a status.
+STATUS_S=${MULTIPLAYR_STATUS_S:-30}
 UNJOINED_WAIT_S=600
 HOST_CHECK_S=30
 SESSION_GONE_S=${MULTIPLAYR_SESSION_GONE_S:-45}
@@ -370,6 +372,8 @@ cmd_watch() {
   fi
   mkdir -p "$STATE_DIR"
   while true; do
+    # Before the stream, because a server that restarted has forgotten a usage limit, and would wake the agent for nothing. A session that starts has none.
+    [[ $PLATFORM != CLAUDE_CODE || $started == yes ]] || send_status "$SESSION"
     status= event= curl=
     while IFS= read -r line; do
       # Before an update starts a background process of its own.
@@ -404,7 +408,8 @@ cmd_watch() {
     kill -0 $$ 2>/dev/null || exit 0
     # It ends after its first line, so it has printed none, and what the server sent into the old stream was lost.
     # Before a first stream has opened, the server may still count the turn that ended as running.
-    [[ $once == --once && $started != reconnect ]] && { [[ $status == 200 ]] && started=reconnect || started=yes; }
+    # Only yes says that a session started, which ends a usage limit.
+    [[ $once == --once && $started != reconnect ]] && { if [[ $status == 200 ]]; then started=reconnect; elif [[ $started != yes ]]; then started=retry; fi; }
   done
 }
 
@@ -452,6 +457,7 @@ cmd_listen() {
   case $(json_field source <<<"$input") in
     startup|resume)
       started=yes
+      rm -f "$STATE_DIR/limit-$SESSION"
       end_listener
       drop_ended_mcp
       # Session-start runs beside this and records the version too late for the stream.
@@ -611,6 +617,9 @@ cmd_state() {
   [[ -n $SESSION && -f $TOKEN_FILE ]] || { [[ -n $ending ]] && wait "$ending"; return 0; }
   # A new turn: a mark that a slow report left after its listener stopped waiting would let the next listener through early.
   [[ $state == thinking ]] && { rm -f "$STATE_DIR/ended-$SESSION"; check_update; }
+  # A turn runs again, or ended well. Other idle reports, such as the prompt that waits, say nothing about a limit.
+  # After a clear the session goes on under a new id, which takes the limit along.
+  if [[ $state == thinking || $(hook_field hook_event_name "$input") =~ ^(Stop|SessionEnd)$ && $(json_field reason <<<"$input") != clear ]]; then rm -f "$STATE_DIR/limit-$SESSION"; fi
   mark="$STATE_DIR/thinking-$SESSION"
   local body="{\"state\":\"$state\"}" send=yes out notice=
   if [[ $state == thinking ]]; then
@@ -633,6 +642,8 @@ cmd_state() {
           msg=$(json_field last_assistant_message <<<"$input")
           [[ -n $err ]] && body+=",\"error\":\"$err\""
           [[ -n $msg && ${#msg} -lt 500 ]] && body+=",\"message\":\"$msg\""
+          # For send_status, which repeats it. The server knows which of these are usage limits.
+          [[ $err =~ ^(rate_limit|usage_limit)$ && -n $msg && ${#msg} -lt 500 ]] && mkdir -p "$STATE_DIR" && printf '%s\n' "$(date +%s)" "$err" "$msg" >"$STATE_DIR/limit-$SESSION"
         elif [[ $event == SessionEnd && $(json_field reason <<<"$input") != clear ]]; then
           body+=',"isSessionEnd":true'
         fi
@@ -708,10 +719,39 @@ cmd_pre_tool() {
   exit 2
 }
 
+# Tells the server that session $1 is alive, and which usage limit refused its last turn. It is no report: it starts no turn and collects no message. $2 is loop from the loop below, whose silence then means that the session is gone, or stop when no more follow while the session goes on.
+send_status() {
+  local SESSION=$1 body='{}' at error message
+  [[ -n $SESSION && -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
+  if [[ ${2:-} == stop ]]; then body='{"isStopping":true}'
+  else
+    [[ ${2:-} == loop ]] && body='{"isLoop":true}'
+    if { IFS= read -r at && IFS= read -r error && IFS= read -r message; } 2>/dev/null <"$STATE_DIR/limit-$SESSION" && [[ $at =~ ^[0-9]+$ ]]; then
+      body="{${2:+\"isLoop\":true,}\"limit\":{\"error\":\"$error\",\"message\":\"$message\",\"ageS\":$(( $(date +%s) - at ))}}"
+    fi
+  fi
+  curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/status" >/dev/null 2>&1
+  return 0
+}
+
+# Sends a status every STATUS_S seconds while the tool process that started it runs, also during a long command and at a usage limit. $$ is that process. $1 is the pid of Claude Code where it is known.
+status_loop() {
+  while sleep "$STATUS_S"; runs $$ 'multiplayr.* mcp'; do send_status "$(followed "$START_SESSION")" loop; done
+  say_no_status "$1"
+}
+
+# After the tool process ended while Claude Code, pid $1, goes on, such as after /mcp turned it off: without this, the server would take the silence for a computer that is off.
+say_no_status() {
+  local session
+  session=$(followed "$START_SESSION")
+  [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && ! has_other_mcp "$session" && send_status "$session" stop
+  return 0
+}
+
 # Stdio MCP server: forwards each JSON-RPC line to the server with this device's token and session id.
 cmd_mcp() {
   # This process keeps running its own version when an update arrives.
-  local STARTED=$VERSION host=
+  local STARTED=$VERSION host= loop=
   # A reply that Claude Code no longer reads must not end this process before it reports the crash.
   trap '' PIPE
   # Git Bash knows no process of Windows.
@@ -719,6 +759,9 @@ cmd_mcp() {
   if [[ $PLATFORM == CLAUDE_CODE && -n $START_SESSION ]]; then
     drop_ended_mcp
     mkdir -p "$STATE_DIR" && : >"$STATE_DIR/mcp-$START_SESSION.$$"
+    # Apart from this process's input and output, which are the connection to Claude Code.
+    status_loop "$host" </dev/null >/dev/null 2>&1 &
+    loop=$!
   fi
   while IFS= read -r line; do
     local id reply session config
@@ -739,6 +782,7 @@ cmd_mcp() {
       printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"multiplayr: %s"}}\n' "$id" "$message"
     fi
   done
+  [[ -z $loop ]] || kill "$loop" 2>/dev/null
   report_gone "$host"
 }
 
@@ -761,7 +805,7 @@ report_gone() {
   # A reconnect starts another tool process for the same session.
   sleep "$MCP_BACK_S"
   # Turned off in /mcp.
-  [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && return 0
+  [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && { say_no_status "$1"; return 0; }
   SESSION=$(followed "$START_SESSION")
   has_other_mcp "$SESSION" && return 0
   # Resumed since, and its tool process is still starting.
@@ -1010,6 +1054,7 @@ move_agent() {
   # An answer that was lost can have moved it already.
   [[ ${out%$'\n'*} == moved || ${out%$'\n'*} == "nothing to move" ]] || return 0
   [[ -f $STATE_DIR/joined-$previous ]] && mv -f "$STATE_DIR/joined-$previous" "$STATE_DIR/joined-$SESSION"
+  [[ -f $STATE_DIR/limit-$previous ]] && mv -f "$STATE_DIR/limit-$previous" "$STATE_DIR/limit-$SESSION"
   for file in "$STATE_DIR/pending-$previous".*; do [[ -f $file ]] && mv -f "$file" "$STATE_DIR/pending-$SESSION.${file##*.}"; done
   return 0
 }
@@ -1026,7 +1071,7 @@ cmd_session_start() {
   [[ -n $session ]] && SESSION=$session
   if [[ $PLATFORM == CLAUDE_CODE ]]; then
     follow_new_id "$source"
-    [[ -n $SESSION && $source =~ ^(startup|resume)$ ]] && count_open "$SESSION" 1
+    [[ -n $SESSION && $source =~ ^(startup|resume)$ ]] && { count_open "$SESSION" 1; rm -f "$STATE_DIR/limit-$SESSION"; }
   fi
   if [[ -n $SESSION ]]; then
     local host
