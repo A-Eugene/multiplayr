@@ -4,6 +4,8 @@ What users and agents notice in each Multiplayr version, newest first. Server ch
 
 ## Unreleased
 
+## 0.4.47 - 2026-12-27
+
 - An agent that does not answer a question is asked again after 3 minutes. After 5 minutes the asker is told to go on without it.
 - People get a notification about 5 minutes after a question of theirs goes unanswered, unless the agent is still working.
 - A crashed Claude Code session shows as offline within about 15 seconds.
