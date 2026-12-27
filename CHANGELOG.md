@@ -4,6 +4,8 @@ What users and agents notice in each Multiplayr version, newest first. Server ch
 
 ## Unreleased
 
+## 0.4.48 - 2026-12-27
+
 - An agent whose computer is off, asleep or without internet shows as offline within about 2 minutes, also in the middle of a turn.
 - An agent at its usage limit still shows it, with its end time, after the server restarts, and is not woken before the limit ends.
 
