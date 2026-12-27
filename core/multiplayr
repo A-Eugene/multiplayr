@@ -618,7 +618,8 @@ cmd_state() {
   # A new turn: a mark that a slow report left after its listener stopped waiting would let the next listener through early.
   [[ $state == thinking ]] && { rm -f "$STATE_DIR/ended-$SESSION"; check_update; }
   # A turn runs again, or ended well. Other idle reports, such as the prompt that waits, say nothing about a limit.
-  [[ $state != thinking && ! $(hook_field hook_event_name "$input") =~ ^(Stop|SessionEnd)$ ]] || rm -f "$STATE_DIR/limit-$SESSION"
+  # After a clear the session goes on under a new id, which takes the limit along.
+  if [[ $state == thinking || $(hook_field hook_event_name "$input") =~ ^(Stop|SessionEnd)$ && $(json_field reason <<<"$input") != clear ]]; then rm -f "$STATE_DIR/limit-$SESSION"; fi
   mark="$STATE_DIR/thinking-$SESSION"
   local body="{\"state\":\"$state\"}" send=yes out notice=
   if [[ $state == thinking ]]; then
@@ -718,13 +719,16 @@ cmd_pre_tool() {
   exit 2
 }
 
-# Tells the server that session $1 is alive, and which usage limit refused its last turn. It is no report: it starts no turn and collects no message. $2 is yes when no more follow while the session goes on.
+# Tells the server that session $1 is alive, and which usage limit refused its last turn. It is no report: it starts no turn and collects no message. $2 is loop from the loop below, whose silence then means that the session is gone, or stop when no more follow while the session goes on.
 send_status() {
   local SESSION=$1 body='{}' at error message
   [[ -n $SESSION && -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
-  if [[ ${2:-} == yes ]]; then body='{"isStopping":true}'
-  elif { IFS= read -r at && IFS= read -r error && IFS= read -r message; } 2>/dev/null <"$STATE_DIR/limit-$SESSION" && [[ $at =~ ^[0-9]+$ ]]; then
-    body="{\"limit\":{\"error\":\"$error\",\"message\":\"$message\",\"ageS\":$(( $(date +%s) - at ))}}"
+  if [[ ${2:-} == stop ]]; then body='{"isStopping":true}'
+  else
+    [[ ${2:-} == loop ]] && body='{"isLoop":true}'
+    if { IFS= read -r at && IFS= read -r error && IFS= read -r message; } 2>/dev/null <"$STATE_DIR/limit-$SESSION" && [[ $at =~ ^[0-9]+$ ]]; then
+      body="{${2:+\"isLoop\":true,}\"limit\":{\"error\":\"$error\",\"message\":\"$message\",\"ageS\":$(( $(date +%s) - at ))}}"
+    fi
   fi
   curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config; config_text data-binary "$body")" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" "$SERVER/api/agent/status" >/dev/null 2>&1
   return 0
@@ -732,7 +736,7 @@ send_status() {
 
 # Sends a status every STATUS_S seconds while the tool process that started it runs, also during a long command and at a usage limit. $$ is that process. $1 is the pid of Claude Code where it is known.
 status_loop() {
-  while sleep "$STATUS_S"; kill -0 $$ 2>/dev/null; do send_status "$(followed "$START_SESSION")"; done
+  while sleep "$STATUS_S"; runs $$ 'multiplayr.* mcp'; do send_status "$(followed "$START_SESSION")" loop; done
   say_no_status "$1"
 }
 
@@ -740,7 +744,7 @@ status_loop() {
 say_no_status() {
   local session
   session=$(followed "$START_SESSION")
-  [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && ! has_other_mcp "$session" && send_status "$session" yes
+  [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && ! has_other_mcp "$session" && send_status "$session" stop
   return 0
 }
 

@@ -533,18 +533,20 @@ hook_y1() { (curl() { cat >/dev/null; printf '\n204'; }; check_update() { :; }; 
 hit_y1() { hook_y1 idle StopFailure '"error":"rate_limit","last_assistant_message":"You hit your \"5-hour\" limit · resets 1:26pm (Asia/Singapore)"'; }
 check "a session that joined nothing sends no status" "$(status_body y1)" ""
 : >"$STATE_DIR/joined-y1"; check "a status alone says that the session is alive" "$(status_body y1)" '{}'
-hit_y1; check "a usage limit is in it, with its text" "$(status_body y1 | sed -E 's/[0-9]+\}\}$/N}}/')" '{"limit":{"error":"rate_limit","message":"You hit your \"5-hour\" limit · resets 1:26pm (Asia/Singapore)","ageS":N}}'
+hit_y1; check "the loop's says so" "$(status_body y1 loop | cut -c1-24)" '{"isLoop":true,"limit":{'
+check "a usage limit is in it, with its text" "$(status_body y1 | sed -E 's/[0-9]+\}\}$/N}}/')" '{"limit":{"error":"rate_limit","message":"You hit your \"5-hour\" limit · resets 1:26pm (Asia/Singapore)","ageS":N}}'
 printf '%s\n' "$(( $(date +%s) - 500 ))" rate_limit m >"$STATE_DIR/limit-y1"; age=$(status_body y1 | grep -oE '[0-9]+'); check "and its age" "$(( age >= 500 && age < 510 ))" 1
 hook_y1 idle Notification '"notification_type":"idle_prompt"'; check "a prompt that waits does not end it" "$(is test -f "$STATE_DIR/limit-y1")" yes
 date +%s >"$STATE_DIR/thinking-y1"; hook_y1 thinking UserPromptSubmit; check "a new turn does, also right after a report" "$(is test -f "$STATE_DIR/limit-y1")" no
-hit_y1; hook_y1 idle Stop; check "and so does a finished one" "$(is test -f "$STATE_DIR/limit-y1")" no
+hit_y1; hook_y1 idle SessionEnd '"reason":"clear"'; check "a clear keeps it for the new id" "$(is test -f "$STATE_DIR/limit-y1")" yes
+hook_y1 idle Stop; check "and so does a finished one" "$(is test -f "$STATE_DIR/limit-y1")" no
 hook_y1 idle StopFailure '"error":"server_error","last_assistant_message":"x"'; check "another error is no limit" "$(is test -f "$STATE_DIR/limit-y1")" no
 hit_y1; echo "y1 0" >"$STATE_DIR/move-y2"; (curl() { cat >/dev/null; printf 'moved\n200'; }; SESSION=y2 move_agent); check "a compact takes the limit along" "$(is test -f "$STATE_DIR/limit-y1") $(is test -f "$STATE_DIR/limit-y2")" "no yes"
 echo y2 >"$STATE_DIR/alias-y1"
 # A tool process as Claude Code runs it. Its curl writes down what it sends, and for which session.
 mkdir -p "$tmp/loop"; cat >"$tmp/loop/curl" <<'SH'
 #!/usr/bin/env bash
-body=$(cat | grep -o 'isStopping\|limit' | head -1)
+body=$(cat | tr -d '\\' | grep -oE 'isStopping|"isLoop":true,"limit' | tr -d '":,' | head -1)
 [[ $* == */api/agent/status* ]] && echo "$(grep -o 'Session: [a-z0-9]*' <<<"$*") ${body:-alive}" >>"$LOOP_LOG"
 exit 0
 SH
@@ -552,7 +554,7 @@ chmod +x "$tmp/loop/curl"
 export LOOP_LOG="$tmp/loop/log"
 tool_process() { : >"$LOOP_LOG"; mkfifo "$tmp/loop/in" 2>/dev/null; (export PATH="$tmp/loop:$PATH" MULTIPLAYR_PLATFORM=CLAUDE_CODE MULTIPLAYR_SESSION=y1 MULTIPLAYR_STATUS_S=1 MULTIPLAYR_MCP_BACK_S=0 XDG_CONFIG_HOME="$tmp/loop/config"; mkdir -p "$XDG_CONFIG_HOME/multiplayr"; : >"$XDG_CONFIG_HOME/multiplayr/token"; exec bash "$PLUGIN_ROOT/../../core/multiplayr" mcp <"$tmp/loop/in" >"$tmp/loop/out") & tool=$!; exec 7>"$tmp/loop/in"; }
 if ps -o ppid= -p $$ >/dev/null 2>&1; then
-  tool_process; sleep 3.5; check "it goes on without any request, under the newest id, with the limit" "$(sort -u "$LOOP_LOG")" "Session: y2 limit"
+  tool_process; sleep 3.5; check "it goes on without any request, under the newest id, with the limit" "$(sort -u "$LOOP_LOG")" "Session: y2 isLooptruelimit"
   check "and writes nothing to Claude Code" "$(cat "$tmp/loop/out")" ""
   kill -9 "$tool"; wait "$tool" 2>/dev/null; sleep 2.5; check "a killed tool process says that no more come, once" "$(grep -c isStopping "$LOOP_LOG")" 1
   before=$(wc -l <"$LOOP_LOG"); sleep 2; check "and its loop has ended" "$(wc -l <"$LOOP_LOG")" "$before"; exec 7>&-
