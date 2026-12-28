@@ -403,8 +403,13 @@ check "a Windows pipe names the process" "$(runs_file_of '\\.\pipe\LOCAL\cc-msg-
 check "so does a socket path" "$(runs_file_of /tmp/cc/77.sock)" runs-77.sock
 check "without one there is no file" "$(runs_file_of '')" ''
 inside() { (link_newest() { :; }; self_update() { :; }; call_tool() { echo "this session has not joined a project" >&2; return 1; }; curl() { cat >/dev/null; printf 'moved\n200'; }; TOKEN_FILE="$tmp/token-p"; echo t >"$TOKEN_FILE"; RUNS_FILE="$STATE_DIR/runs-$1" PLATFORM=CLAUDE_CODE START_SESSION=$2 SESSION=$2; cmd_session_start "$tmp" <<<"{\"session_id\":\"$2\",\"source\":\"$3\"}" >/dev/null 2>&1); }
-tools_of() { (curl() { cat >/dev/null; grep -o 'Session: [a-z0-9]*' <<<"$*" >>"$tmp/tools"; }; : >"$tmp/tools"; RUNS_FILE="$STATE_DIR/runs-$1" START_SESSION=$2 SESSION=$2 PLATFORM=CODEX; cmd_mcp <<<'{"id":1}' >/dev/null 2>&1; cut -d' ' -f2 "$tmp/tools"); }
+tools_of() { (curl() { cat >/dev/null; grep -o 'Session: [a-z0-9]*' <<<"$*" >>"$tmp/tools"; }; : >"$tmp/tools"; RUNS_FILE="$STATE_DIR/runs-$1" START_SESSION=$2 SESSION=$2 PLATFORM=CLAUDE_CODE; status_loop() { :; }; report_gone() { cat "$STATE_DIR/mcp-$START_SESSION.$$" >"$tmp/mark"; rm -f "$STATE_DIR/mcp-$START_SESSION.$$"; }; cmd_mcp <<<'{"id":1}' >/dev/null 2>&1; cut -d' ' -f2 "$tmp/tools"); }
 inside one pa startup; check "a new process's tools use its starting id" "$(tools_of one pa)" pa
+check "and its mark names the runs file" "$(cat "$tmp/mark")" "$STATE_DIR/runs-one"
+check "a file that an ended process left is not believed" "$(tools_of one pz)" pz
+inside one pz resume; check "and a resume in a new process works beside it" "$(tools_of one pz)" pz
+inside one py clear; check "also after a clear" "$(tools_of one pz)" py
+inside one pa startup; check "a startup replaces it" "$(cat "$STATE_DIR/runs-one")" pa
 : >"$STATE_DIR/joined-pa"; inside two pa resume; inside one pb resume
 check "after a resume inside it they use the resumed id, also when that joined nothing" "$(tools_of one pa)" pb
 check "another terminal with the same starting id keeps its own" "$(tools_of two pa)" pa
@@ -415,12 +420,20 @@ check "a clear takes the tools and the agent along" "$(tools_of three pc) $(is t
 check "with the version the session started with" "$(cat "$STATE_DIR/started-pd")" 9.9.1
 check "and the open terminal" "$(is test -f "$STATE_DIR/open-pc") $(cat "$STATE_DIR/open-pd")" "no 1"
 inside three pe clear; check "so does a second clear" "$(tools_of three pc) $(is test -f "$STATE_DIR/joined-pe")" "pe yes"
+older() { (RUNS_FILE="$STATE_DIR/runs-$1" START_SESSION=$2 SESSION=$2 PLATFORM=CLAUDE_CODE MCP_BACK_S=0 TOKEN_FILE="$tmp/token-p"; end_listener() { printf '%s ' "${1:-$SESSION}"; }; await_turn_end() { :; }; cmd_watch() { :; }; host_pid() { echo "$gone"; }; ps() { :; }; curl() { cat >/dev/null; }; status_loop() { :; }; "${@:3}") 2>/dev/null; }
+check "a turn's end after a clear ends the older ids' listeners" "$(older three pe cmd_listen <<<'{"session_id":"pe","hook_event_name":"Stop"}')" "pc pd "
+echo pc >"$STATE_DIR/runs-five"; echo pb >>"$STATE_DIR/runs-five"; : >"$STATE_DIR/joined-pb"; echo 1 >"$STATE_DIR/open-pc"
+check "a terminal that closes after a resume leaves the listener of the other one" "$(older five pc cmd_mcp </dev/null)" "pb "
+rm -f "$STATE_DIR/open-pc" "$STATE_DIR/joined-pb"
+echo 1 >"$STATE_DIR/listen-pe.pid"; check "an older listener stands down after a clear" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pc SESSION=pc; is newest_listener_running)" yes
+: >"$STATE_DIR/joined-pc"; check "but not when its agent has not moved" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pc SESSION=pc; is newest_listener_running)" no; rm -f "$STATE_DIR/joined-pc" "$STATE_DIR/listen-pe.pid"
 echo "$STATE_DIR/runs-three" >"$STATE_DIR/mcp-pc.$gone"; check "a listener ends with the tool process that started under another id" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pe HOST=; is session_alive)" no
 (exec -a 'multiplayr mcp' sleep 30) & mcp=$!; sleep 0.3; echo "$STATE_DIR/runs-three" >"$STATE_DIR/mcp-pc.$mcp"
 check "and goes on while that runs" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pe HOST=; is session_alive)" yes
+check "one that ended is not kept by another process with its starting id" "$(echo "$STATE_DIR/runs-six" >"$STATE_DIR/mcp-pc.$gone"; RUNS_FILE="$STATE_DIR/runs-six" START_SESSION=pc HOST=; is session_alive)" no
 check "a tool process counts for the session it serves" "$(RUNS_FILE="$STATE_DIR/runs-one" START_SESSION=pa; is has_other_mcp pe)" yes
 check "and not for the one it started in" "$(RUNS_FILE="$STATE_DIR/runs-four" START_SESSION=pc; is has_other_mcp pc)" no
-kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/runs-* "$STATE_DIR"/*-p[a-e]*
+kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/runs-* "$STATE_DIR"/*-p[a-ez]*
 
 two_ids() { (export CLAUDE_CODE_SESSION_ID=c1 CODEX_THREAD_ID=x1; [[ -z $1 ]] || export MULTIPLAYR_PLATFORM=$1; bash -c 'source "$1"; api() { echo "$SESSION"; }; cmd_status' _ "$PLUGIN_ROOT/../../core/multiplayr" 2>&1); }
 check "of two agents in one shell the CLI asks which one it is" "$(two_ids '' | grep -c 'NAME is one of: CODEX CLAUDE_CODE')" 1

@@ -32,7 +32,7 @@ esac
 START_SESSION=$SESSION
 # Agents strip most variables from MCP servers, so state lives under HOME.
 STATE_DIR="$HOME/.cache/multiplayr"
-# The file with the id of the conversation that this Claude Code process runs now. Its hooks and its tool process get the same socket name, and no other Claude Code process has it. Empty when there is none, and then only the starting id links them.
+# The file with the ids of the conversations that this Claude Code process has run, the current one last. Its hooks and its tool process get the same socket name, and no other running Claude Code has it. Empty when there is none, and then only the starting id links them.
 RUNS_FILE=${CLAUDE_CODE_MESSAGING_SOCKET:-} RUNS_FILE=${RUNS_FILE##*[/\\]}
 [[ $PLATFORM == CLAUDE_CODE && -z ${MULTIPLAYR_SESSION:-} && $RUNS_FILE =~ ^[A-Za-z0-9._-]+$ ]] && RUNS_FILE="$STATE_DIR/runs-$RUNS_FILE" || RUNS_FILE=
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
@@ -146,11 +146,18 @@ followed() {
   printf '%s' "${s:-$1}"
 }
 
-# The id of the conversation that this Claude Code process runs now.
+# The id of the conversation that a Claude Code process runs now: the one that started with id $1 and has runs file $2, or this one. An ended process can have left a file under the same name, and then the starting id is not in it.
 running_session() {
-  local s=
-  [[ -n $RUNS_FILE ]] && s=$(cat "$RUNS_FILE" 2>/dev/null)
-  printf '%s' "${s:-$(followed "$START_SESSION")}"
+  local start=${1-$START_SESSION} file=${2-$RUNS_FILE} ids=
+  [[ -n $file ]] && ids=$(cat "$file" 2>/dev/null)
+  if [[ -n $start && $'\n'$ids$'\n' == *$'\n'"$start"$'\n'* ]]; then printf '%s' "${ids##*$'\n'}"; else followed "$start"; fi
+}
+
+# The id this conversation had before session-start with source $1. After a clear or a compact, the runs file ends with it.
+previous_session() {
+  local id=
+  [[ $1 =~ ^(compact|clear)$ && -n $RUNS_FILE ]] && id=$(tail -n 1 "$RUNS_FILE" 2>/dev/null)
+  printf '%s' "${id:-$(running_session)}"
 }
 
 # An agent started inside another one inherits its id variable, and nothing here tells which of the two runs this.
@@ -431,7 +438,8 @@ session_alive() {
     [[ -f $file ]] || continue
     runs_file=
     read -r runs_file <"$file"
-    [[ $file == "$STATE_DIR/mcp-$START_SESSION".* || ( -n $RUNS_FILE && $runs_file == "$RUNS_FILE" ) ]] || continue
+    if [[ -n $RUNS_FILE && -n $runs_file ]]; then [[ $runs_file == "$RUNS_FILE" ]] || continue
+    else [[ $file == "$STATE_DIR/mcp-$START_SESSION".* ]] || continue; fi
     is_known=yes
     runs "${file##*.}" 'multiplayr.* mcp' && return 0
   done
@@ -461,8 +469,8 @@ cmd_listen() {
   [[ -n $session ]] && SESSION=$session
   case $(hook_field hook_event_name "$input") in
     Stop|StopFailure)
-      # Once the agent has moved to the newer id, its starting id's listener would take a wake that only it gets, and stay silent.
-      [[ ! -f $STATE_DIR/joined-$SESSION || -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"
+      # Once the agent has moved to the newer id, an older id's listener would take a wake that only it gets, and stay silent.
+      [[ ! -f $STATE_DIR/joined-$SESSION ]] || end_older_listeners
       await_turn_end ;;
   esac
   pidfile="$STATE_DIR/listen-$SESSION.pid"
@@ -521,12 +529,20 @@ end_listener() {
   end_stream "$session"
 }
 
-# True in a listener whose agent a compact moved to a newer id while that id has a listener, which gets the same wake.
+# Ends the listeners of the other ids that this Claude Code process has run, except one that another terminal has open.
+end_older_listeners() {
+  local id
+  for id in $START_SESSION $([[ -n $RUNS_FILE ]] && cat "$RUNS_FILE" 2>/dev/null); do
+    [[ $id == "$SESSION" || -f $STATE_DIR/open-$id ]] || end_listener "$id"
+  done
+}
+
+# True in a listener whose agent a clear or a compact moved to a newer id while that id has a listener, which gets the same wake.
 newest_listener_running() {
   local newest
   newest=$(running_session)
   # The file, not its process: that listener may have delivered the same wake and ended a moment before.
-  [[ $newest != "$SESSION" && -f $STATE_DIR/listen-$newest.pid ]]
+  [[ $newest != "$SESSION" && ! -f $STATE_DIR/joined-$SESSION && -f $STATE_DIR/listen-$newest.pid ]]
 }
 
 # Turn hooks: reports whether this session's agent is thinking or idle. A running turn is reported at most once every REPORT_S seconds, which is also how late a message can reach it.
@@ -624,7 +640,7 @@ cmd_state() {
     count_open "$SESSION" -1
     [[ -f $STATE_DIR/open-$SESSION ]] && touch "$STATE_DIR/replace-$SESSION"
     { [[ -f $STATE_DIR/open-$SESSION ]] || end_listener
-      [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"; } &
+      end_older_listeners; } &
     ending=$!
   fi
   [[ -n $SESSION && -f $TOKEN_FILE ]] || { [[ -n $ending ]] && wait "$ending"; return 0; }
@@ -801,14 +817,13 @@ cmd_mcp() {
 
 # True while a tool process other than this one serves session $1. One whose input has ended marks itself as gone.
 has_other_mcp() {
-  local file start runs_file session
+  local file start runs_file
   for file in "$STATE_DIR"/mcp-*; do
     [[ -f $file && ${file##*.} != "$$" && ! -f $STATE_DIR/gone-${file##*/mcp-} ]] || continue
     start=${file##*/mcp-} start=${start%.*}
-    runs_file= session=
+    runs_file=
     read -r runs_file <"$file"
-    [[ -n $runs_file ]] && session=$(cat "$runs_file" 2>/dev/null)
-    [[ ( -z $runs_file && $start == "$START_SESSION" ) || ${session:-$(followed "$start")} == "$1" ]] && runs "${file##*.}" 'multiplayr.* mcp' && return 0
+    [[ ( -z $runs_file && $start == "$START_SESSION" ) || $(running_session "$start" "$runs_file") == "$1" ]] && runs "${file##*.}" 'multiplayr.* mcp' && return 0
   done
   return 1
 }
@@ -828,7 +843,7 @@ report_gone() {
   [[ $STATE_DIR/root-$SESSION -nt $gone ]] && return 0
   [[ -f $STATE_DIR/joined-$SESSION && -f $TOKEN_FILE ]] || return 0
   end_listener
-  [[ $SESSION == "$START_SESSION" ]] || end_listener "$START_SESSION"
+  end_older_listeners
   rm -f "$STATE_DIR/open-$SESSION"
   curl -sS -m 10 -o /dev/null -X POST -H 'content-type: application/json' -K - <<<"$(auth_config)" -H "X-Multiplayr-Session: $SESSION" -H "X-Multiplayr-Version: $(client_version)" \
     -d '{"state":"idle","isTurnEnd":false,"isSessionEnd":true}' "$SERVER/api/agent/state" 2>/dev/null
@@ -1045,8 +1060,12 @@ follow_new_id() {
   # This process runs its starting id, so an id that an earlier process moved to from there is not its own.
   [[ $START_SESSION == "$SESSION" && $source =~ ^(startup|resume)$ ]] && rm -f "$STATE_DIR/alias-$START_SESSION"
   [[ -n $START_SESSION && -n $SESSION ]] || return 0
-  previous=$(running_session)
-  [[ -z $RUNS_FILE ]] || { mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$RUNS_FILE"; }
+  previous=$(previous_session "$source")
+  if [[ -n $RUNS_FILE ]]; then
+    mkdir -p "$STATE_DIR"
+    # A startup replaces what an ended process left. A resume cannot tell whether it runs in a new process.
+    if [[ $source == startup ]]; then echo "$SESSION" >"$RUNS_FILE.$$" && mv -f "$RUNS_FILE.$$" "$RUNS_FILE"; else echo "$SESSION" >>"$RUNS_FILE"; fi
+  fi
   # Each Claude Code process leaves one.
   [[ $source != startup ]] || find "$STATE_DIR" -name 'runs-*' -mtime +30 -delete 2>/dev/null
   case $source in compact|clear|resume) ;; *) return 0 ;; esac
@@ -1088,7 +1107,7 @@ cmd_session_start() {
   session=$(hook_field session_id "$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
-  previous=$(running_session)
+  previous=$(previous_session "$source")
   if [[ $PLATFORM == CLAUDE_CODE ]]; then
     follow_new_id "$source"
     [[ -n $SESSION && $source =~ ^(startup|resume)$ ]] && { count_open "$SESSION" 1; rm -f "$STATE_DIR/limit-$SESSION"; }
