@@ -422,6 +422,9 @@ check "and the open terminal" "$(is test -f "$STATE_DIR/open-pc") $(cat "$STATE_
 inside three pe clear; check "so does a second clear" "$(tools_of three pc) $(is test -f "$STATE_DIR/joined-pe")" "pe yes"
 older() { (RUNS_FILE="$STATE_DIR/runs-$1" START_SESSION=$2 SESSION=$2 PLATFORM=CLAUDE_CODE MCP_BACK_S=0 TOKEN_FILE="$tmp/token-p"; end_listener() { printf '%s ' "${1:-$SESSION}"; }; await_turn_end() { :; }; cmd_watch() { :; }; host_pid() { echo "$gone"; }; ps() { :; }; curl() { cat >/dev/null; }; status_loop() { :; }; "${@:3}") 2>/dev/null; }
 check "a turn's end after a clear ends the older ids' listeners" "$(older three pe cmd_listen <<<'{"session_id":"pe","hook_event_name":"Stop"}')" "pc pd "
+touch -t 202001010000 "$STATE_DIR/runs-three"
+check "the background loop reports for the running id" "$(turns=0; sleep() { :; }; runs() { (( turns++ < 1 )); }; send_status() { echo "$1"; }; say_no_status() { :; }; RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pc; status_loop)" pe
+inside six pf startup; check "and a start elsewhere leaves the file of a process that runs" "$(is test -f "$STATE_DIR/runs-three")" yes
 echo pc >"$STATE_DIR/runs-five"; echo pb >>"$STATE_DIR/runs-five"; : >"$STATE_DIR/joined-pb"; echo 1 >"$STATE_DIR/open-pc"
 check "a terminal that closes after a resume leaves the listener of the other one" "$(older five pc cmd_mcp </dev/null)" "pb "
 rm -f "$STATE_DIR/open-pc" "$STATE_DIR/joined-pb"
@@ -431,9 +434,10 @@ echo "$STATE_DIR/runs-three" >"$STATE_DIR/mcp-pc.$gone"; check "a listener ends 
 (exec -a 'multiplayr mcp' sleep 30) & mcp=$!; sleep 0.3; echo "$STATE_DIR/runs-three" >"$STATE_DIR/mcp-pc.$mcp"
 check "and goes on while that runs" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pe HOST=; is session_alive)" yes
 check "one that ended is not kept by another process with its starting id" "$(echo "$STATE_DIR/runs-six" >"$STATE_DIR/mcp-pc.$gone"; RUNS_FILE="$STATE_DIR/runs-six" START_SESSION=pc HOST=; is session_alive)" no
+check "a listener that saw its tool process knows that it is gone, also without the mark" "$(echo "$STATE_DIR/runs-six" >"$STATE_DIR/mcp-pc.$gone"; RUNS_FILE="$STATE_DIR/runs-six" START_SESSION=pb HOST=; session_alive; rm -f "$STATE_DIR/mcp-pc.$gone"; is session_alive)" no
 check "a tool process counts for the session it serves" "$(RUNS_FILE="$STATE_DIR/runs-one" START_SESSION=pa; is has_other_mcp pe)" yes
 check "and not for the one it started in" "$(RUNS_FILE="$STATE_DIR/runs-four" START_SESSION=pc; is has_other_mcp pc)" no
-kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/runs-* "$STATE_DIR"/*-p[a-ez]*
+kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/runs-* "$STATE_DIR"/*-p[a-fyz]*
 
 two_ids() { (export CLAUDE_CODE_SESSION_ID=c1 CODEX_THREAD_ID=x1; [[ -z $1 ]] || export MULTIPLAYR_PLATFORM=$1; bash -c 'source "$1"; api() { echo "$SESSION"; }; cmd_status' _ "$PLUGIN_ROOT/../../core/multiplayr" 2>&1); }
 check "of two agents in one shell the CLI asks which one it is" "$(two_ids '' | grep -c 'NAME is one of: CODEX CLAUDE_CODE')" 1

@@ -430,9 +430,9 @@ cmd_watch() {
   done
 }
 
-# True while the session of a listener can still run. HOST is the agent process that started the listener. Git Bash cannot tell it, so there the session's MCP processes count, which end with it. Without any recorded one, as when MCP is off, nothing is known. There, turning MCP off in a running session looks the same as a closed one.
+# True while the session of a listener can still run. HOST is the agent process that started the listener. Git Bash cannot tell it, so there the session's MCP processes count, which end with it. When this listener never saw one, as when MCP is off, nothing is known. There, turning MCP off in a running session looks the same as a closed one.
 session_alive() {
-  local file runs_file is_known=
+  local file runs_file
   if (( ${HOST:-0} > 1 )); then kill -0 "$HOST" 2>/dev/null; return; fi
   for file in "$STATE_DIR"/mcp-*; do
     [[ -f $file ]] || continue
@@ -440,10 +440,10 @@ session_alive() {
     read -r runs_file <"$file"
     if [[ -n $RUNS_FILE && -n $runs_file ]]; then [[ $runs_file == "$RUNS_FILE" ]] || continue
     else [[ $file == "$STATE_DIR/mcp-$START_SESSION".* ]] || continue; fi
-    is_known=yes
+    SAW_TOOLS=yes
     runs "${file##*.}" 'multiplayr.* mcp' && return 0
   done
-  [[ -z $is_known ]]
+  [[ -z ${SAW_TOOLS:-} ]]
 }
 
 # Removes the marks of this session's MCP processes that ended.
@@ -640,7 +640,7 @@ cmd_state() {
     count_open "$SESSION" -1
     [[ -f $STATE_DIR/open-$SESSION ]] && touch "$STATE_DIR/replace-$SESSION"
     { [[ -f $STATE_DIR/open-$SESSION ]] || end_listener
-      end_older_listeners; } &
+      [[ -z $START_SESSION || $START_SESSION == "$SESSION" || -f $STATE_DIR/open-$START_SESSION ]] || end_listener "$START_SESSION"; } &
     ending=$!
   fi
   [[ -n $SESSION && -f $TOKEN_FILE ]] || { [[ -n $ending ]] && wait "$ending"; return 0; }
@@ -765,7 +765,11 @@ send_status() {
 
 # Sends a status every STATUS_S seconds while the tool process that started it runs, also during a long command and at a usage limit. $$ is that process. $1 is the pid of Claude Code where it is known.
 status_loop() {
-  while sleep "$STATUS_S"; runs $$ 'multiplayr.* mcp'; do send_status "$(running_session)" loop; done
+  while sleep "$STATUS_S"; runs $$ 'multiplayr.* mcp'; do
+    # A session start removes the files of processes that ended long ago.
+    [[ -z $RUNS_FILE ]] || touch -c "$RUNS_FILE"
+    send_status "$(running_session)" loop
+  done
   say_no_status "$1"
 }
 
