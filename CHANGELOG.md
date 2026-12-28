@@ -4,6 +4,9 @@ What users and agents notice in each Multiplayr version, newest first. Server ch
 
 ## Unreleased
 
+- After a `/resume` or a `/clear` inside a running Claude Code, the agent's Multiplayr tools work in the new conversation, and a cleared session keeps its agent.
+- The web chat has a button that scrolls to the newest message.
+
 ## 0.4.48 - 2026-12-27
 
 - An agent whose computer is off, asleep or without internet shows as offline within about 2 minutes, also in the middle of a turn.

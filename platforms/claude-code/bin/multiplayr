@@ -28,10 +28,13 @@ case $PLATFORM in
   ANTIGRAVITY) SESSION="${MULTIPLAYR_SESSION:-${ANTIGRAVITY_CONVERSATION_ID:-}}" ;;
   *) SESSION="${MULTIPLAYR_SESSION:-${CLAUDE_CODE_SESSION_ID:-}}" ;;
 esac
-# The id the process started with. Claude Code keeps it in CLAUDE_CODE_SESSION_ID after compacting or clearing gives the conversation a new id.
+# The id the process started with. A tool process keeps it when a clear, a compact or a resume gives its Claude Code another conversation. Hooks and shells get the new id from some Claude Code versions and the starting one from others.
 START_SESSION=$SESSION
 # Agents strip most variables from MCP servers, so state lives under HOME.
 STATE_DIR="$HOME/.cache/multiplayr"
+# The file with the id of the conversation that this Claude Code process runs now. Its hooks and its tool process get the same socket name, and no other Claude Code process has it. Empty when there is none, and then only the starting id links them.
+RUNS_FILE=${CLAUDE_CODE_MESSAGING_SOCKET:-} RUNS_FILE=${RUNS_FILE##*[/\\]}
+[[ $PLATFORM == CLAUDE_CODE && -z ${MULTIPLAYR_SESSION:-} && $RUNS_FILE =~ ^[A-Za-z0-9._-]+$ ]] && RUNS_FILE="$STATE_DIR/runs-$RUNS_FILE" || RUNS_FILE=
 REPORT_S=${MULTIPLAYR_REPORT_S:-10}
 # The server counts a session as gone after 100 seconds without a status.
 STATUS_S=${MULTIPLAYR_STATUS_S:-30}
@@ -141,6 +144,13 @@ followed() {
   local s=
   [[ -n $1 ]] && s=$(cat "$STATE_DIR/alias-$1" 2>/dev/null)
   printf '%s' "${s:-$1}"
+}
+
+# The id of the conversation that this Claude Code process runs now.
+running_session() {
+  local s=
+  [[ -n $RUNS_FILE ]] && s=$(cat "$RUNS_FILE" 2>/dev/null)
+  printf '%s' "${s:-$(followed "$START_SESSION")}"
 }
 
 # An agent started inside another one inherits its id variable, and nothing here tells which of the two runs this.
@@ -415,10 +425,13 @@ cmd_watch() {
 
 # True while the session of a listener can still run. HOST is the agent process that started the listener. Git Bash cannot tell it, so there the session's MCP processes count, which end with it. Without any recorded one, as when MCP is off, nothing is known. There, turning MCP off in a running session looks the same as a closed one.
 session_alive() {
-  local file is_known=
+  local file runs_file is_known=
   if (( ${HOST:-0} > 1 )); then kill -0 "$HOST" 2>/dev/null; return; fi
-  for file in "$STATE_DIR/mcp-$START_SESSION".*; do
+  for file in "$STATE_DIR"/mcp-*; do
     [[ -f $file ]] || continue
+    runs_file=
+    read -r runs_file <"$file"
+    [[ $file == "$STATE_DIR/mcp-$START_SESSION".* || ( -n $RUNS_FILE && $runs_file == "$RUNS_FILE" ) ]] || continue
     is_known=yes
     runs "${file##*.}" 'multiplayr.* mcp' && return 0
   done
@@ -511,7 +524,7 @@ end_listener() {
 # True in a listener whose agent a compact moved to a newer id while that id has a listener, which gets the same wake.
 newest_listener_running() {
   local newest
-  newest=$(followed "$START_SESSION")
+  newest=$(running_session)
   # The file, not its process: that listener may have delivered the same wake and ended a moment before.
   [[ $newest != "$SESSION" && -f $STATE_DIR/listen-$newest.pid ]]
 }
@@ -736,14 +749,14 @@ send_status() {
 
 # Sends a status every STATUS_S seconds while the tool process that started it runs, also during a long command and at a usage limit. $$ is that process. $1 is the pid of Claude Code where it is known.
 status_loop() {
-  while sleep "$STATUS_S"; runs $$ 'multiplayr.* mcp'; do send_status "$(followed "$START_SESSION")" loop; done
+  while sleep "$STATUS_S"; runs $$ 'multiplayr.* mcp'; do send_status "$(running_session)" loop; done
   say_no_status "$1"
 }
 
 # After the tool process ended while Claude Code, pid $1, goes on, such as after /mcp turned it off: without this, the server would take the silence for a computer that is off.
 say_no_status() {
   local session
-  session=$(followed "$START_SESSION")
+  session=$(running_session)
   [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && ! has_other_mcp "$session" && send_status "$session" stop
   return 0
 }
@@ -758,7 +771,7 @@ cmd_mcp() {
   ps -o ppid= -p $$ >/dev/null 2>&1 && host=$(host_pid)
   if [[ $PLATFORM == CLAUDE_CODE && -n $START_SESSION ]]; then
     drop_ended_mcp
-    mkdir -p "$STATE_DIR" && : >"$STATE_DIR/mcp-$START_SESSION.$$"
+    mkdir -p "$STATE_DIR" && echo "$RUNS_FILE" >"$STATE_DIR/mcp-$START_SESSION.$$"
     # Apart from this process's input and output, which are the connection to Claude Code.
     status_loop "$host" </dev/null >/dev/null 2>&1 &
     loop=$!
@@ -766,7 +779,7 @@ cmd_mcp() {
   while IFS= read -r line; do
     local id reply session config
     local -a long=()
-    session=$(followed "$START_SESSION")
+    session=$(running_session)
     [[ -n $session ]] || session=$(sed -nE 's/.*"thread_id" *: *"([^"]*)".*/\1/p' <<<"$line")
     [[ -n $session ]] || session=$(cat "$STATE_DIR/host-$(host_pid).session" 2>/dev/null)
     id=$(sed -nE 's/.*"id" *: *([0-9]+|"[^"]*").*/\1/p' <<<"$line")
@@ -786,13 +799,16 @@ cmd_mcp() {
   report_gone "$host"
 }
 
-# True while a tool process other than this one serves session $1, or the session this one started in. One whose input has ended marks itself as gone.
+# True while a tool process other than this one serves session $1. One whose input has ended marks itself as gone.
 has_other_mcp() {
-  local file start
+  local file start runs_file session
   for file in "$STATE_DIR"/mcp-*; do
     [[ -f $file && ${file##*.} != "$$" && ! -f $STATE_DIR/gone-${file##*/mcp-} ]] || continue
     start=${file##*/mcp-} start=${start%.*}
-    [[ $start == "$START_SESSION" || $(followed "$start") == "$1" ]] && runs "${file##*.}" 'multiplayr.* mcp' && return 0
+    runs_file= session=
+    read -r runs_file <"$file"
+    [[ -n $runs_file ]] && session=$(cat "$runs_file" 2>/dev/null)
+    [[ ( -z $runs_file && $start == "$START_SESSION" ) || ${session:-$(followed "$start")} == "$1" ]] && runs "${file##*.}" 'multiplayr.* mcp' && return 0
   done
   return 1
 }
@@ -806,7 +822,7 @@ report_gone() {
   sleep "$MCP_BACK_S"
   # Turned off in /mcp.
   [[ -n ${1:-} ]] && kill -0 "$1" 2>/dev/null && { say_no_status "$1"; return 0; }
-  SESSION=$(followed "$START_SESSION")
+  SESSION=$(running_session)
   has_other_mcp "$SESSION" && return 0
   # Resumed since, and its tool process is still starting.
   [[ $STATE_DIR/root-$SESSION -nt $gone ]] && return 0
@@ -1023,15 +1039,18 @@ count_open() {
   if (( count > 0 )); then mkdir -p "$STATE_DIR" && echo "$count" >"$file"; else rm -f "$file"; fi
 }
 
-# After Claude Code gives this running conversation a new id, records it under the starting id, which the shell keeps, and moves a compacted or cleared session's agent to it.
+# Records which conversation this Claude Code process runs now, for its tool process, and moves a compacted or cleared session's agent to the new id.
 follow_new_id() {
   local source=$1 previous
   # This process runs its starting id, so an id that an earlier process moved to from there is not its own.
   [[ $START_SESSION == "$SESSION" && $source =~ ^(startup|resume)$ ]] && rm -f "$STATE_DIR/alias-$START_SESSION"
-  [[ -n $START_SESSION && -n $SESSION && $START_SESSION != "$SESSION" ]] || return 0
+  [[ -n $START_SESSION && -n $SESSION ]] || return 0
+  previous=$(running_session)
+  [[ -z $RUNS_FILE ]] || { mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$RUNS_FILE"; }
+  # Each Claude Code process leaves one.
+  [[ $source != startup ]] || find "$STATE_DIR" -name 'runs-*' -mtime +30 -delete 2>/dev/null
   case $source in compact|clear|resume) ;; *) return 0 ;; esac
-  previous=$(followed "$START_SESSION")
-  mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/alias-$START_SESSION"
+  [[ $START_SESSION == "$SESSION" ]] || { mkdir -p "$STATE_DIR" && printf '%s' "$SESSION" >"$STATE_DIR/alias-$START_SESSION"; }
   [[ $source != resume && $previous != "$SESSION" ]] && { count_open "$previous" -1; count_open "$SESSION" 1; }
   [[ $source != resume && $previous != "$SESSION" && -f $TOKEN_FILE ]] || return 0
   # An earlier move that did not get through: the agent is still under the id before.
@@ -1063,12 +1082,13 @@ cmd_session_start() {
   local root=${1:-$PLUGIN_ROOT}
   link_newest "$root"
   self_update "$root"
-  local input session source context= has_instructions=
+  local input session source previous context= has_instructions=
   input=$(cat)
   source=$(json_field source <<<"$input")
   session=$(hook_field session_id "$input")
   [[ -n $session ]] || session=$(json_field conversationId <<<"$input")
   [[ -n $session ]] && SESSION=$session
+  previous=$(running_session)
   if [[ $PLATFORM == CLAUDE_CODE ]]; then
     follow_new_id "$source"
     [[ -n $SESSION && $source =~ ^(startup|resume)$ ]] && { count_open "$SESSION" 1; rm -f "$STATE_DIR/limit-$SESSION"; }
@@ -1080,7 +1100,7 @@ cmd_session_start() {
     printf '%s' "$root" >"$STATE_DIR/root-$SESSION"
     # A compact or a clear is no restart, though it can bring a new id.
     case $source in
-      compact|clear) [[ -f $STATE_DIR/started-$SESSION ]] || cp "$STATE_DIR/started-$START_SESSION" "$STATE_DIR/started-$SESSION" 2>/dev/null ;;
+      compact|clear) [[ -f $STATE_DIR/started-$SESSION ]] || cp "$STATE_DIR/started-$previous" "$STATE_DIR/started-$SESSION" 2>/dev/null ;;
       # A resume inside a session whose plugin folder is gone keeps the record.
       *) [[ -z $(plugin_version "$root") ]] || plugin_version "$root" >"$STATE_DIR/started-$SESSION" ;;
     esac

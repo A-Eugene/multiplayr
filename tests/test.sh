@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the multiplayr script's JSON parsing, version comparison, install linking and token handling. Run: tests/test.sh
-unset CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CONFIG_DIR XDG_CONFIG_HOME ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID MULTIPLAYR_PLATFORM MULTIPLAYR_SESSION
+unset CLAUDE_CONFIG_DIR CODEX_HOME GEMINI_CONFIG_DIR XDG_CONFIG_HOME ANTIGRAVITY_CONVERSATION_ID CODEX_THREAD_ID CLAUDE_CODE_SESSION_ID CLAUDE_CODE_MESSAGING_SOCKET MULTIPLAYR_PLATFORM MULTIPLAYR_SESSION
 source "$(dirname "$0")/../core/multiplayr"
 fails=0
 check() { [[ $2 == "$3" ]] || { printf 'FAIL %s\n  got:  %q\n  want: %q\n' "$1" "$2" "$3"; fails=$((fails + 1)); }; }
@@ -396,6 +396,31 @@ rm -f "$STATE_DIR"/alias-w2 "$STATE_DIR"/joined-w3 "$STATE_DIR"/{mcp,gone}-w3.*
 rm -f "$STATE_DIR"/joined-w[12] "$STATE_DIR/root-w2"
 check "a known agent process decides alone" "$(alive "$gone")$(alive $$)" noyes
 kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/mcp-w1.*
+
+# A resume or a clear inside a running Claude Code: its hooks get only the new id, and its tool process keeps the starting one. Both get the same socket name.
+runs_file_of() { CLAUDE_CODE_MESSAGING_SOCKET=$1 bash -c 'source "$1"; printf "%s" "${RUNS_FILE##*/}"' _ "$PLUGIN_ROOT/../../core/multiplayr"; }
+check "a Windows pipe names the process" "$(runs_file_of '\\.\pipe\LOCAL\cc-msg-1a')" runs-cc-msg-1a
+check "so does a socket path" "$(runs_file_of /tmp/cc/77.sock)" runs-77.sock
+check "without one there is no file" "$(runs_file_of '')" ''
+inside() { (link_newest() { :; }; self_update() { :; }; call_tool() { echo "this session has not joined a project" >&2; return 1; }; curl() { cat >/dev/null; printf 'moved\n200'; }; TOKEN_FILE="$tmp/token-p"; echo t >"$TOKEN_FILE"; RUNS_FILE="$STATE_DIR/runs-$1" PLATFORM=CLAUDE_CODE START_SESSION=$2 SESSION=$2; cmd_session_start "$tmp" <<<"{\"session_id\":\"$2\",\"source\":\"$3\"}" >/dev/null 2>&1); }
+tools_of() { (curl() { cat >/dev/null; grep -o 'Session: [a-z0-9]*' <<<"$*" >>"$tmp/tools"; }; : >"$tmp/tools"; RUNS_FILE="$STATE_DIR/runs-$1" START_SESSION=$2 SESSION=$2 PLATFORM=CODEX; cmd_mcp <<<'{"id":1}' >/dev/null 2>&1; cut -d' ' -f2 "$tmp/tools"); }
+inside one pa startup; check "a new process's tools use its starting id" "$(tools_of one pa)" pa
+: >"$STATE_DIR/joined-pa"; inside two pa resume; inside one pb resume
+check "after a resume inside it they use the resumed id, also when that joined nothing" "$(tools_of one pa)" pb
+check "another terminal with the same starting id keeps its own" "$(tools_of two pa)" pa
+check "and a resume moves no agent" "$(is test -f "$STATE_DIR/joined-pa")" yes
+inside one pa resume; check "a resume back uses the starting id again" "$(tools_of one pa)" pa
+inside three pc startup; : >"$STATE_DIR/joined-pc"; echo 9.9.1 >"$STATE_DIR/started-pc"; inside three pd clear
+check "a clear takes the tools and the agent along" "$(tools_of three pc) $(is test -f "$STATE_DIR/joined-pd") $(is test -f "$STATE_DIR/joined-pc")" "pd yes no"
+check "with the version the session started with" "$(cat "$STATE_DIR/started-pd")" 9.9.1
+check "and the open terminal" "$(is test -f "$STATE_DIR/open-pc") $(cat "$STATE_DIR/open-pd")" "no 1"
+inside three pe clear; check "so does a second clear" "$(tools_of three pc) $(is test -f "$STATE_DIR/joined-pe")" "pe yes"
+echo "$STATE_DIR/runs-three" >"$STATE_DIR/mcp-pc.$gone"; check "a listener ends with the tool process that started under another id" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pe HOST=; is session_alive)" no
+(exec -a 'multiplayr mcp' sleep 30) & mcp=$!; sleep 0.3; echo "$STATE_DIR/runs-three" >"$STATE_DIR/mcp-pc.$mcp"
+check "and goes on while that runs" "$(RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pe HOST=; is session_alive)" yes
+check "a tool process counts for the session it serves" "$(RUNS_FILE="$STATE_DIR/runs-one" START_SESSION=pa; is has_other_mcp pe)" yes
+check "and not for the one it started in" "$(RUNS_FILE="$STATE_DIR/runs-four" START_SESSION=pc; is has_other_mcp pc)" no
+kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/runs-* "$STATE_DIR"/*-p[a-e]*
 
 two_ids() { (export CLAUDE_CODE_SESSION_ID=c1 CODEX_THREAD_ID=x1; [[ -z $1 ]] || export MULTIPLAYR_PLATFORM=$1; bash -c 'source "$1"; api() { echo "$SESSION"; }; cmd_status' _ "$PLUGIN_ROOT/../../core/multiplayr" 2>&1); }
 check "of two agents in one shell the CLI asks which one it is" "$(two_ids '' | grep -c 'NAME is one of: CODEX CLAUDE_CODE')" 1
