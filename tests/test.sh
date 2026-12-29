@@ -423,7 +423,7 @@ inside three pe clear; check "so does a second clear" "$(tools_of three pc) $(is
 older() { (RUNS_FILE="$STATE_DIR/runs-$1" START_SESSION=$2 SESSION=$2 PLATFORM=CLAUDE_CODE MCP_BACK_S=0 TOKEN_FILE="$tmp/token-p"; end_listener() { printf '%s ' "${1:-$SESSION}"; }; await_turn_end() { :; }; cmd_watch() { :; }; host_pid() { echo "$gone"; }; ps() { :; }; curl() { cat >/dev/null; }; status_loop() { :; }; "${@:3}") 2>/dev/null; }
 check "a turn's end after a clear ends the older ids' listeners" "$(older three pe cmd_listen <<<'{"session_id":"pe","hook_event_name":"Stop"}')" "pc pd "
 touch -t 202001010000 "$STATE_DIR/runs-three"
-check "the background loop reports for the running id" "$(turns=0; sleep() { :; }; runs() { (( turns++ < 1 )); }; send_status() { echo "$1"; }; say_no_status() { :; }; RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pc; status_loop)" pe
+check "the background loop reports for the running id" "$(turns=0; sleep() { :; }; runs() { (( turns++ < 1 )); }; send_status() { echo "$1"; }; say_no_status() { :; }; RUNS_FILE="$STATE_DIR/runs-three" START_SESSION=pc; status_loop "")" pe
 inside six pf startup; check "and a start elsewhere leaves the file of a process that runs" "$(is test -f "$STATE_DIR/runs-three")" yes
 echo pc >"$STATE_DIR/runs-five"; echo pb >>"$STATE_DIR/runs-five"; : >"$STATE_DIR/joined-pb"; echo 1 >"$STATE_DIR/open-pc"
 check "a terminal that closes after a resume leaves the listener of the other one" "$(older five pc cmd_mcp </dev/null)" "pb "
