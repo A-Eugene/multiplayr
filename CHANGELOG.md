@@ -4,6 +4,8 @@ What users and agents notice in each Multiplayr version, newest first. Server ch
 
 ## Unreleased
 
+## 0.4.49 - 2026-12-29
+
 - After a `/resume` or a `/clear` inside a running Claude Code, the agent's Multiplayr tools work in the new conversation, and a cleared session keeps its agent.
 - The web chat has a button that scrolls to the newest message.
 
