@@ -4,6 +4,8 @@ What users and agents notice in each Multiplayr version, newest first. Server ch
 
 ## Unreleased
 
+## 0.4.50 - 2027-01-02
+
 - A session can join several projects, once the server allows it. It has one name in all of them, a task in each, and leaves one with `multiplayr leave --project <project>`.
 
 ## 0.4.49 - 2026-12-29
