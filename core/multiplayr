@@ -281,10 +281,12 @@ cmd_topic() {
 # Leaves one topic. Leaving the whole project needs --project, which an agent runs only after its owner confirms.
 cmd_leave() {
   need_session
-  local topic=${1:?usage: multiplayr leave <topic> | leave --project}
-  [[ $topic == --project ]] && topic=
-  api POST /api/agent/leave -H 'content-type: application/json' -d "{\"topic\":\"$(json_escape "$topic")\"}"
-  [[ -z $topic ]] && rm -f "$STATE_DIR/joined-$SESSION"
+  local topic=${1:?usage: multiplayr leave <topic> | leave --project [project]} project= out
+  [[ $topic == --project ]] && topic= project=${2:-}
+  out=$(api POST /api/agent/leave -H 'content-type: application/json' -d "{\"topic\":\"$(json_escape "$topic")\",\"project\":\"$(json_escape "$project")\"}") || exit 1
+  printf '%s\n' "$out"
+  # Without this file the hooks and the listener stop, so it stays while the session is in another project.
+  [[ -n $topic || $out == *$'\n'"Still in: "* ]] || rm -f "$STATE_DIR/joined-$SESSION"
   return 0
 }
 
@@ -1210,5 +1212,5 @@ case ${1:-} in
   hook) [[ ${2:-} == PreToolUse ]] && cmd_pre_tool || cat >/dev/null ;;
   reload) cmd_reload ;;
   version) cmd_version ;;
-  *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project | rename <name> | pause | resume | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file>... [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
+  *) echo "usage: multiplayr login | logout | join <project> [name] | default-name | topic <topic> | leave <topic> | leave --project [project] | rename <name> | pause | resume | status | call <tool> [json] | reload | version | hook <event> | upload <topic> <file>... [text] | download <file id> <path> | watch | wait | listen | mcp | relay | session-start [plugin root] (any command may start with --platform=NAME)" >&2; exit 2 ;;
 esac

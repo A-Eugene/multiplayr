@@ -439,6 +439,12 @@ check "a tool process counts for the session it serves" "$(RUNS_FILE="$STATE_DIR
 check "and not for the one it started in" "$(RUNS_FILE="$STATE_DIR/runs-four" START_SESSION=pc; is has_other_mcp pc)" no
 kill "$mcp"; wait "$mcp" 2>/dev/null; rm -f "$STATE_DIR"/runs-* "$STATE_DIR"/*-p[a-fyz]*
 
+leave_p() { (reply=$1; : >"$STATE_DIR/joined-lv"; api() { printf '%s' "${!#}" >"$tmp/left"; printf '%b\n' "$reply"; [[ $reply != refused ]]; }; SESSION=lv; cmd_leave "${@:2}" >/dev/null); is test -f "$STATE_DIR/joined-lv"; }
+check "leaving the only project ends the hooks" "$(leave_p 'left A' --project)" no
+check "leaving one of several keeps them" "$(leave_p 'left A\nStill in: B' --project A)" yes
+check "and names the project" "$(cat "$tmp/left")" '{"topic":"","project":"A"}'
+check "a refused leave keeps them" "$(leave_p refused --project)" yes
+check "so does leaving a topic" "$(leave_p 'left A/Main' A/Main)" yes; rm -f "$STATE_DIR/joined-lv"
 two_ids() { (export CLAUDE_CODE_SESSION_ID=c1 CODEX_THREAD_ID=x1; [[ -z $1 ]] || export MULTIPLAYR_PLATFORM=$1; bash -c 'source "$1"; api() { echo "$SESSION"; }; cmd_status' _ "$PLUGIN_ROOT/../../core/multiplayr" 2>&1); }
 check "of two agents in one shell the CLI asks which one it is" "$(two_ids '' | grep -c 'NAME is one of: CODEX CLAUDE_CODE')" 1
 check "and goes on once it is named" "$(two_ids CLAUDE_CODE | grep -c 'one of')" 0
